@@ -194,7 +194,7 @@
       0,
       0
     ],
-    "frame_note": "PENDING research-lead choice: black frame keeps the patch edge distinct from the L*=50 surround (L2 deviant reaches the surround grey near 4 dE00).",
+    "frame_note": "Research lead, 2026-11-29: 4 px black frame keeps the patch edge distinct from the L*=50 surround (L2 deviant reaches the surround grey near 4 dE00).",
     "background_closeness_flag_de00": 3.0
   },
   "quantization_gap_max_de00": 0.05,
@@ -292,6 +292,11 @@
       "id": "A3",
       "date": "2026-11-29",
       "text": "Engineering defaults accepted: neutral L*=50 surround, 500 ms inter-trial interval, 500 ms feedback."
+    },
+    {
+      "id": "A4",
+      "date": "2026-11-29",
+      "text": "4 px black frame around the stimulus patch, present throughout the trial (research-lead choice)."
     }
   ]
 }
