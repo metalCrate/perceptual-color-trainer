@@ -14,11 +14,13 @@ Design rules:
 from __future__ import annotations
 
 import json
+import platform
 import sqlite3
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -237,6 +239,10 @@ def connect(path: str | Path, *, create: bool = False) -> sqlite3.Connection:
 _ADDED_COLUMNS = {
     "blocks": [("plan_item_id", "TEXT"), ("role", "TEXT NOT NULL DEFAULT 'measure'")],
     "trials": [("bg_min_de00", "REAL")],
+    # v4: multi-device. A session belongs to the device that ran it; an event's
+    # uid is "<device id>:<random>" so events from several devices merge.
+    "sessions": [("device_id", "TEXT")],
+    "events": [("uid", "TEXT")],
 }
 
 
@@ -251,12 +257,32 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "INSERT INTO meta(key, value) VALUES ('schema_version', ?)"
         " ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(SCHEMA_VERSION),)
     )
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS events_uid ON events(uid)")
+    if get_meta(conn, "device_id") is None:
+        set_meta(conn, "device_id", str(uuid.uuid4()))
+        set_meta(conn, "device_label", (platform.node() or "device")[:40])
+    # Sessions from before v4 were all run on this device.
+    conn.execute("UPDATE sessions SET device_id = ? WHERE device_id IS NULL", (device_id(conn),))
+
+
+def get_meta(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return None if row is None else row[0]
+
+
+def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                 (key, value))
+
+
+def device_id(conn: sqlite3.Connection) -> str:
+    return get_meta(conn, "device_id")
 
 
 def log_event(conn: sqlite3.Connection, kind: str, session_id: str | None = None, **payload) -> None:
     conn.execute(
-        "INSERT INTO events(ts, session_id, kind, payload) VALUES (?, ?, ?, ?)",
-        (utc_now(), session_id, kind, json.dumps(payload, sort_keys=True)),
+        "INSERT INTO events(ts, session_id, kind, payload, uid) VALUES (?, ?, ?, ?, ?)",
+        (utc_now(), session_id, kind, json.dumps(payload, sort_keys=True), f"{device_id(conn)}:{uuid.uuid4().hex}"),
     )
 
 

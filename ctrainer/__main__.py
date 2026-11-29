@@ -184,6 +184,24 @@ def _export_tasks(conn, args) -> None:
     print(f"wrote {len(rows)} task trials to {path}")
 
 
+def cmd_sync(args) -> None:
+    from ctrainer import sync
+    conn = store.connect(args.db, create=args.folder is not None)
+    if args.folder is not None or args.name is not None:
+        conn.execute("BEGIN IMMEDIATE")
+        sync.configure(conn, folder=args.folder, label=args.name)
+        conn.execute("COMMIT")
+    for r in sync.import_folder(conn):
+        print(("merged " if r.get("ok") else "REFUSED ") + f"{r['file']}: {r.get('added') or r.get('error')}")
+    path = sync.write_snapshot(conn)
+    st = sync.status(conn)
+    print(f"this device: {st['device']} ({st['device_id']}), folder: {st['folder'] or 'not set'}")
+    if path:
+        print(f"wrote {path}")
+    for d in st["devices"]:
+        print(f"   {d['device']:<20} {d['sessions']} sessions, last {d['last_session_date']}")
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="ctrainer")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -194,6 +212,9 @@ def main(argv=None) -> None:
     s = sub.add_parser("unblind"); s.add_argument("--db", default="experiment.db"); s.add_argument("--confirm", action="store_true")
     s.set_defaults(fn=cmd_unblind)
     s = sub.add_parser("status"); s.add_argument("--db", default="experiment.db"); s.set_defaults(fn=cmd_status)
+    s = sub.add_parser("sync", help="merge other devices' files from the sync folder and write this device's")
+    s.add_argument("--db", default="experiment.db"); s.add_argument("--folder"); s.add_argument("--name")
+    s.set_defaults(fn=cmd_sync)
     s = sub.add_parser("export"); s.add_argument("--db", default="experiment.db"); s.add_argument("--out", required=True)
     s.add_argument("--include-regions", action="store_true")
     s.set_defaults(fn=cmd_export)

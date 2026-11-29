@@ -139,3 +139,28 @@ Simulated active time with rough trial lengths (2IFC 4 s, matching 20 s,
 memory 5 s, search 2 s): training about 19 min, baseline about 80 min in 6
 parts. Real timings will tell; parameters are in `protocol.json` under
 `tasks` and are proposed defaults pending the research lead's review.
+
+## Several devices (cloud-folder sync)
+
+Chosen by the research lead: a folder the participant already syncs with a
+cloud service, no new account or server. Rules are in `ctrainer/sync.py`:
+
+- Each device keeps its own database and writes a consistent snapshot of it
+  (`ctrainer-<name>-<id>.ctsync`) into the folder after each part, at the end
+  of a session and every 2 minutes during one. No two devices write the same file.
+- Other devices' files are copied, integrity-checked and merged when the page
+  loads and before every registered session. A session, its blocks, parts and
+  trials are trusted only from the owning device's own file, so a stale copy
+  passed on by a third device cannot overwrite newer data. Trials are only
+  added (or a locally pending one completed); nothing is deleted or edited.
+- The assignment is copied to a device that has none; two devices with
+  different assignments refuse to merge (logged as `sync_refused`).
+- One registered session per local day across devices: a device that sees a
+  session running elsewhere today offers none. If two run anyway (no sync in
+  between), both are kept and a `duplicate_day` event marks the day for the
+  analysis to decide (proposed rule: use the session that started first).
+- A day logged as missed on one device is withdrawn, with an event, once a
+  session from another device on that day arrives.
+- Screens differ, so each session records its device and `today` warns when a
+  checkpoint would run on a device other than the one that ran most of the
+  baseline. Analysis can stratify training by device.

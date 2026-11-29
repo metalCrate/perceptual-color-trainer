@@ -28,6 +28,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 
 from ctrainer import assignment as assign_mod
+from ctrainer import store
 from ctrainer import dither
 from ctrainer.color import delta_e00, lab_to_srgb8
 from ctrainer.deviant import OutOfGamutError, solve_foil
@@ -200,7 +201,8 @@ def next_phase(conn, today: date) -> str:
 
 def _close_stale(conn, today: date) -> None:
     """End sessions from earlier days that were left open."""
-    for s in conn.execute("SELECT * FROM sessions WHERE status = 'active'").fetchall():
+    for s in conn.execute("SELECT * FROM sessions WHERE status = 'active' AND device_id = ?",
+                          (store.device_id(conn),)).fetchall():
         if s["local_date"] != today.isoformat():
             _end_session_locked(conn, s["id"], "day_over")
 
@@ -210,8 +212,9 @@ def today_state(conn, protocol: Protocol) -> dict:
     today = _today()
     with _tx(conn):
         _close_stale(conn, today)
+    me = store.device_id(conn)
     s = conn.execute(
-        "SELECT * FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1"
+        "SELECT * FROM sessions WHERE status = 'active' AND device_id = ? ORDER BY started_at DESC LIMIT 1", (me,)
     ).fetchone()
     if s is not None:
         part = _last_part(conn, s["id"])
@@ -221,6 +224,11 @@ def today_state(conn, protocol: Protocol) -> dict:
             wait = max(0, protocol.raw["session"]["min_break_seconds"] - (_clock() - _parse(part["ended_at"])).total_seconds())
         return {"state": "paused" if paused else "running", "session_id": s["id"], "mode": s["mode"],
                 "part": part["part"] if part else 0, "resume_in_s": round(wait), **_remaining(conn, s["id"])}
+    elsewhere = conn.execute(
+        "SELECT device_id FROM sessions WHERE status = 'active' AND device_id != ? AND local_date = ?"
+        " AND mode != 'practice' LIMIT 1", (me, today.isoformat())).fetchone()
+    if elsewhere:
+        return {"state": "elsewhere", "device": device_label(conn, elsewhere[0])}
     phase = next_phase(conn, today)
     done_today = conn.execute(
         "SELECT 1 FROM sessions WHERE mode != 'practice' AND local_date = ? LIMIT 1", (today.isoformat(),)
@@ -229,8 +237,28 @@ def today_state(conn, protocol: Protocol) -> dict:
         return {"state": phase}
     if done_today:
         return {"state": "done_today"}
-    return {"state": "ready", "phase": "checkpoint" if phase.startswith("checkpoint") else phase,
-            "day": _day_index(conn, today) or 1}
+    out = {"state": "ready", "phase": "checkpoint" if phase.startswith("checkpoint") else phase,
+           "day": _day_index(conn, today) or 1}
+    if phase.startswith("checkpoint"):
+        base = measurement_device(conn)
+        if base and base != me:
+            out["device_note"] = (f"Baseline was measured on {device_label(conn, base)}. Run checkpoints on that"
+                                  " device too, or screen differences will mix into the result.")
+    return out
+
+
+def device_label(conn, dev: str) -> str:
+    if dev == store.device_id(conn):
+        return store.get_meta(conn, "device_label") or "this device"
+    return store.get_meta(conn, f"device_label:{dev}") or f"device {dev[:8]}"
+
+
+def measurement_device(conn) -> str | None:
+    """The device that ran most of the baseline."""
+    row = conn.execute(
+        "SELECT s.device_id, COUNT(*) n FROM trials t JOIN sessions s ON s.id = t.session_id"
+        " WHERE s.mode = 'baseline' AND t.status = 'valid' GROUP BY s.device_id ORDER BY n DESC LIMIT 1").fetchone()
+    return row[0] if row else None
 
 
 def _remaining(conn, session_id) -> dict:
@@ -248,7 +276,8 @@ def start_session(conn, protocol: Protocol, *, mode: str = "registered",
     today = _today()
     with _tx(conn):
         _close_stale(conn, today)
-        active = conn.execute("SELECT id FROM sessions WHERE status = 'active'").fetchone()
+        active = conn.execute("SELECT id FROM sessions WHERE status = 'active' AND device_id = ?",
+                              (store.device_id(conn),)).fetchone()
         if active:
             raise EngineError(f"another session is active: {active['id']}")
         if mode == "practice":
@@ -278,9 +307,9 @@ def _insert_session(conn, protocol, mode, today, client_info) -> str:
     sid = str(uuid.uuid4())
     conn.execute(
         "INSERT INTO sessions(id, mode, protocol_version, protocol_sha256, rng_seed, local_date,"
-        " started_at, status, client_info) VALUES (?,?,?,?,?,?,?,?,?)",
+        " started_at, status, client_info, device_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
         (sid, mode, protocol.raw["version"], protocol.sha256, secrets.token_hex(16), today.isoformat(),
-         utc_now(), "active", dumps(client_info or {})),
+         utc_now(), "active", dumps(client_info or {}), store.device_id(conn)),
     )
     return sid
 

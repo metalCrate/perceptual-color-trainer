@@ -28,6 +28,25 @@ day. Researcher commands (all default to `experiment.db`):
     python -m ctrainer export --out trials.csv   # also writes trials_tasks.csv; colours blanked unless --include-regions
     python -m ctrainer unblind --confirm # prints roles; logged
 
+### More than one computer
+
+Install the app on each computer, then open **Devices and sync** on the page
+and enter a folder that a cloud service already syncs (OneDrive, Dropbox,
+Google Drive), e.g. `C:\Users\you\OneDrive\ctrainer`, and a name for the
+computer. Run `assign` on the first computer only; the others receive the
+assignment through the folder. Each computer writes only its own
+`ctrainer-<name>-<id>.ctsync` file there and merges the others' files when
+the page loads and before every session, so staircases and the daily schedule
+continue across computers. The same panel downloads this computer's data as
+one file and imports a file by hand (no shared folder needed). CLI
+equivalent: `python -m ctrainer sync --folder <path> --name <name>`.
+
+Run the baseline and both checkpoints on the same computer: different screens
+show the same colour differently. The page warns if a checkpoint is about to
+run on another computer. Let the cloud service finish uploading before
+switching computers; if two computers run a session on the same day anyway,
+both are kept and flagged.
+
 Back up `experiment.db` (with its -wal file, or after stopping the server)
 regularly: the assignment seed exists only there.
 

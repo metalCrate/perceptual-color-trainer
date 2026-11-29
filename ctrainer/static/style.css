@@ -29,7 +29,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 body.running #panel { display: none; }
 body.running { cursor: none; }
 body.running.responding { cursor: default; }
-.buttons { display: flex; gap: 12px; flex-wrap: wrap; }
+.buttons { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
 button[hidden] { display: none; }
 #taskcanvas { display: block; image-rendering: pixelated; }
 #taskcanvas[hidden], #canvas[hidden], #taskcontrols[hidden] { display: none; }
@@ -42,3 +42,9 @@ select { font: inherit; padding: 6px; background: rgb(150, 150, 150); border: 1p
 #progressfill { height: 100%; width: 0; background: rgb(95, 95, 95); transition: width 0.3s; }
 #prompt, #stats { white-space: pre-line; }
 #prompt { max-width: 640px; }
+#syncpanel { margin-top: 16px; border-top: 1px solid var(--muted); padding-top: 8px; }
+#syncpanel summary { cursor: pointer; }
+#syncpanel label { display: block; margin: 8px 0; font-size: 0.95rem; }
+#syncpanel input[type=text] { font: inherit; width: 100%; padding: 6px; background: rgb(140, 140, 140); border: 1px solid var(--muted); border-radius: 4px; color: var(--fg); }
+#syncstatus { white-space: pre-line; }
+a.button, label.button { display: inline-block; font: inherit; color: var(--fg); background: rgb(150, 150, 150); border: 1px solid var(--muted); border-radius: 4px; padding: 8px 20px; cursor: pointer; text-decoration: none; margin: 0; }
