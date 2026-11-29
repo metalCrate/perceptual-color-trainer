@@ -1,0 +1,31 @@
+/* Neutral, grayscale UI. The page background is replaced at runtime with the
+   protocol's background grey so blanks and surround match exactly. */
+:root { --bg: rgb(119, 119, 119); --fg: rgb(20, 20, 20); --muted: rgb(55, 55, 55); }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 16px/1.5 system-ui, "Segoe UI", sans-serif;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 16px;
+}
+#stage { display: flex; flex-direction: column; align-items: center; gap: 16px; }
+/* Width/height in CSS px are set from devicePixelRatio so 1 canvas px = 1 device px. */
+#canvas { image-rendering: pixelated; display: block; }
+#prompt { min-height: 1.5em; margin: 0; color: var(--fg); text-align: center; }
+#panel { max-width: 560px; margin-top: 16px; }
+#panel h1 { font-size: 1.25rem; margin: 0 0 8px; }
+.note, #env { color: var(--muted); font-size: 0.9rem; }
+kbd { border: 1px solid var(--muted); border-radius: 3px; padding: 0 4px; font-size: 0.9em; }
+button {
+  font: inherit; color: var(--fg); background: rgb(150, 150, 150);
+  border: 1px solid var(--muted); border-radius: 4px; padding: 8px 20px; cursor: pointer;
+}
+button:disabled { opacity: 0.5; cursor: default; }
+#respond { display: flex; gap: 24px; margin-top: 8px; }
+#respond[hidden] { display: none; }
+#message { min-height: 1.5em; }
+body.running #panel { display: none; }
+body.running { cursor: none; }
+body.running.responding { cursor: default; }

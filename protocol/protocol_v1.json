@@ -1,0 +1,243 @@
+{
+  "protocol_id": "color-pl-n1",
+  "version": "1.0.0-m1-draft",
+  "status": "DRAFT: registered values from the charter; schedule and assignment not yet included (M2)",
+  "color": {
+    "space": "CIELAB",
+    "white_point": "D65",
+    "encoding": "sRGB",
+    "difference": "CIEDE2000 (kL=kC=kH=1)"
+  },
+  "regions": {
+    "H1": {
+      "axis": "hue",
+      "lch": [
+        60.0,
+        25.0,
+        25.0
+      ],
+      "stratum": null
+    },
+    "H2": {
+      "axis": "hue",
+      "lch": [
+        60.0,
+        25.0,
+        70.0
+      ],
+      "stratum": "MIDDLE"
+    },
+    "H3": {
+      "axis": "hue",
+      "lch": [
+        60.0,
+        25.0,
+        115.0
+      ],
+      "stratum": null
+    },
+    "H4": {
+      "axis": "hue",
+      "lch": [
+        60.0,
+        25.0,
+        160.0
+      ],
+      "stratum": "MIDDLE"
+    },
+    "H5": {
+      "axis": "hue",
+      "lch": [
+        60.0,
+        25.0,
+        205.0
+      ],
+      "stratum": null
+    },
+    "H6": {
+      "axis": "hue",
+      "lch": [
+        60.0,
+        25.0,
+        250.0
+      ],
+      "stratum": "MIDDLE"
+    },
+    "H7": {
+      "axis": "hue",
+      "lch": [
+        60.0,
+        25.0,
+        295.0
+      ],
+      "stratum": null
+    },
+    "H8": {
+      "axis": "hue",
+      "lch": [
+        60.0,
+        25.0,
+        340.0
+      ],
+      "stratum": "MIDDLE"
+    },
+    "L1": {
+      "axis": "lightness",
+      "lch": [
+        40.0,
+        0.0,
+        0.0
+      ],
+      "stratum": "LOW"
+    },
+    "L2": {
+      "axis": "lightness",
+      "lch": [
+        55.0,
+        0.0,
+        0.0
+      ],
+      "stratum": "MIDDLE"
+    },
+    "L3": {
+      "axis": "lightness",
+      "lch": [
+        70.0,
+        0.0,
+        0.0
+      ],
+      "stratum": "MIDDLE"
+    },
+    "L4": {
+      "axis": "lightness",
+      "lch": [
+        85.0,
+        0.0,
+        0.0
+      ],
+      "stratum": "HIGH"
+    },
+    "C1": {
+      "axis": "chroma",
+      "lch": [
+        60.0,
+        8.0,
+        45.0
+      ],
+      "stratum": "LOW"
+    },
+    "C2": {
+      "axis": "chroma",
+      "lch": [
+        60.0,
+        15.0,
+        45.0
+      ],
+      "stratum": "MIDDLE"
+    },
+    "C3": {
+      "axis": "chroma",
+      "lch": [
+        60.0,
+        22.0,
+        45.0
+      ],
+      "stratum": "MIDDLE"
+    },
+    "C4": {
+      "axis": "chroma",
+      "lch": [
+        60.0,
+        29.0,
+        45.0
+      ],
+      "stratum": "HIGH"
+    }
+  },
+  "practice_regions": {
+    "P1": {
+      "axis": "hue",
+      "lch": [
+        30.0,
+        12.0,
+        270.0
+      ],
+      "direction": 1,
+      "note": "Practice only. Chosen far from every registered region (L*=30 vs 40-85, dark blue-violet). Not analysed."
+    }
+  },
+  "directions": {
+    "hue": 1,
+    "lightness": -1,
+    "chroma": 1
+  },
+  "timing_ms": {
+    "reference": 600,
+    "blank_after_reference": 300,
+    "interval_1": 500,
+    "isi": 500,
+    "interval_2": 500,
+    "response_window": 5000,
+    "inter_trial": 500,
+    "feedback": 500
+  },
+  "timing_tolerance_ms": 20,
+  "display": {
+    "patch_px": 256,
+    "tile_px": 16,
+    "dither": "shared 16x16 Bayer, same matrix all channels, phase (0,0), linear-light split",
+    "background_lstar": 50.0,
+    "background_note": "ENGINEERING DEFAULT, not registered: neutral L*=50 surround and blank. Needs research-lead confirmation."
+  },
+  "quantization_gap_max_de00": 0.05,
+  "staircase": {
+    "rule": "3-down/1-up",
+    "n_down": 3,
+    "n_up": 1,
+    "initial_level": 6.0,
+    "initial_step": 2.0,
+    "subsequent_steps": [
+      1.0,
+      0.5,
+      0.25
+    ],
+    "step_change_after_reversals": [
+      2,
+      4,
+      6
+    ],
+    "target_reversals": 8,
+    "min_valid_trials": 24,
+    "max_valid_trials": 40,
+    "min_reversals_for_estimate": 6,
+    "estimate_last_n_reversals": 6,
+    "estimate": "median",
+    "lower_bound": 0.5,
+    "upper_bound": 12.0,
+    "censor_consecutive_bound_hits": 3
+  },
+  "anchors": {
+    "every_n_trials": 10,
+    "level_de00": 10.0,
+    "updates_staircase": false,
+    "lapse_flag_accuracy_below": 0.8
+  },
+  "feedback": {
+    "practice": true,
+    "training": true,
+    "baseline": false,
+    "checkpoint": false
+  },
+  "session": {
+    "max_active_seconds": 900,
+    "max_sessions_per_local_day": 1
+  },
+  "rendering_status": {
+    "numerical_gate": "PASS_PENDING_INDEPENDENT_REVIEW (historical; evidence not in this workspace)",
+    "package_verification": "VERIFIED (historical; evidence not in this workspace)",
+    "research_lead_acceptance": "accepted as sufficient to progress (historical)",
+    "gate_eligible": false,
+    "m1_complete": false,
+    "known_limitation": "Spatial dither introduces a fine texture; it is not established that observers cannot detect or use it. Canvas capture does not establish physical display emission."
+  }
+}

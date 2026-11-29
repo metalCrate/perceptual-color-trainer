@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Color discrimination</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main id="stage">
+    <canvas id="canvas" width="256" height="256" aria-label="stimulus"></canvas>
+    <p id="prompt" aria-live="polite"></p>
+  </main>
+
+  <section id="panel">
+    <h1>Practice: colour discrimination</h1>
+    <p>You will see a <strong>reference</strong> patch, then two patches one after the other (interval 1 and interval 2).
+      One of the two differs slightly from the reference. Press <kbd>1</kbd> or <kbd>2</kbd> to say which one differed.
+      If you are unsure, guess.</p>
+    <p>Keep your eyes on the centre. Do not switch windows during a trial. Press <kbd>Esc</kbd> to stop at any time.</p>
+    <p class="note">This is a practice run on a colour that is not part of the experiment. Nothing here counts as data.</p>
+    <p id="env"></p>
+    <button id="start" type="button">Start practice</button>
+    <p id="message" role="status"></p>
+  </section>
+
+  <div id="respond" hidden>
+    <button id="r1" type="button">1</button>
+    <button id="r2" type="button">2</button>
+  </div>
+  <script src="/static/trial.js"></script>
+</body>
+</html>
