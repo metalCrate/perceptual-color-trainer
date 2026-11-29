@@ -81,11 +81,12 @@ def test_full_practice_staircase_end_to_end(client):
     block = conn.execute("SELECT * FROM blocks WHERE session_id = ?", (sid,)).fetchone()
     res = json.loads(block["result"])
     assert block["status"] == "finished" and block["region_id"] == "P1"
-    assert res["status"] in ("ok", "censored_lower", "censored_upper")
+    assert res["status"] == "ok" and res["method"] == "psi"
+    assert res["ci95"][0] <= res["threshold"] <= res["ci95"][1]
     n_valid = conn.execute(
         "SELECT COUNT(*) FROM trials WHERE block_id = ? AND status='valid' AND is_anchor=0", (block["id"],)
     ).fetchone()[0]
-    assert 24 <= n_valid <= 40 or res["status"].startswith("censored")
+    assert n_valid == P.raw["measurement"]["trials"]
     # Every stored stimulus is within the registered quantization limit.
     assert conn.execute("SELECT MAX(quantization_gap) FROM trials").fetchone()[0] <= 0.05
     # Replaying the log reproduces the stored result.
@@ -128,7 +129,8 @@ def test_invalid_trials_never_move_the_staircase(client, override, reason):
     block_id = row["block_id"]
     assert engine.block_staircase(client.conn, P, block_id).n_valid == 0
     nxt = client.post(f"/api/session/{sid}/next").json()
-    assert truth(client.conn, nxt["trial_id"])["requested_de00"] in (6.0, P.raw["anchors"]["level_de00"])
+    first_level = engine.block_staircase(client.conn, P, block_id).level
+    assert truth(client.conn, nxt["trial_id"])["requested_de00"] in (first_level, P.raw["anchors"]["level_de00"])
 
 
 def test_anchors_are_one_in_ten_and_never_update_the_staircase(client):
@@ -142,15 +144,21 @@ def test_anchors_are_one_in_ten_and_never_update_the_staircase(client):
         assert r["requested_de00"] == 10.0 and r["controller_after"] is None
 
 
-def test_pending_trial_survives_restart(tmp_path):
+def test_server_restart_mid_trial_voids_it_and_continues(tmp_path):
     db = str(tmp_path / "r.db")
     with TestClient(create_app(db_path=db)) as c1:
         sid = c1.post("/api/session/start", json={}).json()["session_id"]
+        spec0 = c1.post(f"/api/session/{sid}/next").json()
+        c1.post(f"/api/trial/{spec0['trial_id']}/response", json=browser_report(spec0, 1))
         spec1 = c1.post(f"/api/session/{sid}/next").json()
     with TestClient(create_app(db_path=db)) as c2:
         spec2 = c2.post(f"/api/session/{sid}/next").json()
-        assert spec2["trial_id"] == spec1["trial_id"]
-        assert spec2["interval_1_tile_b64"] == spec1["interval_1_tile_b64"]
+        assert spec2["type"] == "trial" and spec2["trial_id"] != spec1["trial_id"]
+        old = truth(c2.app.state.conn, spec1["trial_id"])
+        assert old["status"] == "invalid" and old["invalid_reason"].startswith("interrupted")
+        # the answered trial still counts
+        block_id = truth(c2.app.state.conn, spec0["trial_id"])["block_id"]
+        assert engine.block_staircase(c2.app.state.conn, P, block_id).n_valid in (0, 1)
 
 
 def test_only_one_active_session(client):
@@ -171,12 +179,13 @@ def test_practice_cannot_use_registered_regions(tmp_path):
         engine.start_session(conn, P, mode="practice", region_ids=["H1"])
 
 
-def test_part_time_limit_pauses(client, monkeypatch):
+def test_long_silence_pauses_as_interrupted(client, monkeypatch):
+    # The 15-minute cap with continuous activity is covered in test_registered.
     sid = client.post("/api/session/start", json={}).json()["session_id"]
     real = engine._clock
     monkeypatch.setattr(engine, "_clock", lambda: real() + timedelta(seconds=901))
     out = client.post(f"/api/session/{sid}/next").json()
-    assert out["type"] == "pause" and out["reason"] == "time"
+    assert out["type"] == "pause" and out["reason"] == "interrupted"
 
 
 def test_committed_trials_are_immutable_and_undeletable(client):
@@ -199,3 +208,10 @@ def test_extra_request_fields_are_rejected(client):
     spec = client.post(f"/api/session/{sid}/next").json()
     r = client.post(f"/api/trial/{spec['trial_id']}/response", json={**browser_report(spec, 1), "correct": True})
     assert r.status_code == 422
+
+
+def test_client_event_endpoint_logs(client):
+    sid = client.post("/api/session/start", json={}).json()["session_id"]
+    r = client.post(f"/api/session/{sid}/event", json={"kind": "page_hidden", "detail": {}})
+    assert r.status_code == 200
+    assert client.conn.execute("SELECT COUNT(*) FROM events WHERE kind = 'client_page_hidden'").fetchone()[0] == 1

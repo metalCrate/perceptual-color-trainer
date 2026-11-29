@@ -1,6 +1,6 @@
 {
   "protocol_id": "color-pl-n1",
-  "version": "1.1.0-m2-draft",
+  "version": "1.2.0",
   "status": "DRAFT: charter values plus research-lead decisions of 2026-11-29 (see amendments).",
   "color": {
     "space": "CIELAB",
@@ -194,7 +194,7 @@
       0,
       0
     ],
-    "frame_note": "PENDING research-lead choice: black frame keeps the patch edge distinct from the L*=50 surround (L2 deviant reaches the surround grey near 4 dE00).",
+    "frame_note": "Research lead, 2026-11-29: 4 px black frame keeps the patch edge distinct from the L*=50 surround (L2 deviant reaches the surround grey near 4 dE00).",
     "background_closeness_flag_de00": 3.0
   },
   "quantization_gap_max_de00": 0.05,
@@ -240,7 +240,9 @@
     "max_active_seconds_per_part": 900,
     "min_break_seconds": 60,
     "max_sessions_per_local_day": 1,
-    "note": "A day's session may be split into pausable parts of at most 15 minutes active time each (research lead, 2026-11-29)."
+    "note": "A day's session may be split into pausable parts of at most 15 minutes active time each (research lead, 2026-11-29).",
+    "inactivity_seconds": 60,
+    "interruptions": "A part with no trial activity for 60 s is closed as 'interrupted' at the time of the last activity; a trial handed out but never answered is voided as invalid ('interrupted:*') and never re-shown; continuing needs the normal break. Same-day continuation resumes every run where it stopped. A session still open at the next day is closed ('day_over'): unfinished measurement runs restart from scratch next time (their trials are kept), training starts a new day's session. Client page events (hidden, visible, closing, blur, focus) are logged."
   },
   "rendering_status": {
     "numerical_gate": "PASS_PENDING_INDEPENDENT_REVIEW (historical; evidence not in this workspace)",
@@ -292,6 +294,30 @@
       "id": "A3",
       "date": "2026-11-29",
       "text": "Engineering defaults accepted: neutral L*=50 surround, 500 ms inter-trial interval, 500 ms feedback."
+    },
+    {
+      "id": "A4",
+      "date": "2026-11-29",
+      "text": "4 px black frame around the stimulus patch, present throughout the trial (research-lead choice)."
+    },
+    {
+      "id": "A5",
+      "date": "2026-11-29",
+      "text": "Baseline and checkpoint thresholds measured with Psi (Kontsevich & Tyler 1999), 40 valid non-anchor trials per run, reporting the 79.4%-correct level for comparability with the registered staircase. Chosen after simulation (docs/psi-vs-staircase.md); no participant data existed. The 3-down/1-up staircase remains the training controller."
     }
-  ]
+  ],
+  "measurement": {
+    "method": "psi",
+    "trials": 40,
+    "lapse": 0.02,
+    "guess": 0.5,
+    "x_min": 0.5,
+    "x_max": 12.0,
+    "n_x": 60,
+    "alpha_grid": "50 log-spaced points 0.2-15 dE00",
+    "beta_grid": "20 log-spaced points 1-6",
+    "prior": "flat on the log grids",
+    "estimate": "posterior mean of log(level at p=0.794), with 95% interval",
+    "applies_to": "baseline, checkpoints and practice; training keeps the 3-down/1-up staircase"
+  }
 }

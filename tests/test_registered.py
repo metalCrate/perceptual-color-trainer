@@ -230,3 +230,67 @@ def test_cli_status_and_export_stay_blind(env, tmp_path, capsys):
         assert f",{rid}," not in out and f" {rid} " not in out
     main(["verify", "--db", db])
     assert "assignment: OK" in capsys.readouterr().out
+
+
+def test_closed_tab_is_detected_logged_and_continued(env):
+    conn, clock = env
+    rng = random.Random(8)
+    engine.create_assignment(conn, P)
+    sid = engine.start_session(conn, P)
+    for _ in range(12):
+        spec = engine.next_trial(conn, P, sid)
+        clock.advance(seconds=4)
+        engine.submit_response(conn, P, spec["trial_id"], browser_report(spec, answer(conn, spec, rng)))
+    shown = engine.next_trial(conn, P, sid)          # trial handed out, then the tab dies
+    before = {b["id"]: engine.block_staircase(conn, P, b["id"]).n_valid
+              for b in conn.execute("SELECT id FROM blocks WHERE session_id = ?", (sid,))}
+    clock.advance(minutes=40)                          # participant comes back later the same day
+    st = engine.today_state(conn, P)
+    assert st["state"] == "running"
+    out = engine.next_trial(conn, P, sid)
+    assert out["type"] == "pause" and out["reason"] == "interrupted"
+    t = conn.execute("SELECT * FROM trials WHERE id = ?", (shown["trial_id"],)).fetchone()
+    assert t["status"] == "invalid" and t["invalid_reason"] == "interrupted:inactive"
+    part = conn.execute("SELECT * FROM session_parts WHERE session_id = ? AND part = 1", (sid,)).fetchone()
+    assert part["end_reason"] == "interrupted"
+    assert (engine._parse(part["ended_at"]) - engine._parse(part["started_at"])).total_seconds() < 120
+    kinds = [r[0] for r in conn.execute("SELECT kind FROM events WHERE session_id = ?", (sid,))]
+    assert "interruption_detected" in kinds and "trial_voided" in kinds
+    engine.resume_session(conn, P, sid)
+    after = {b["id"]: engine.block_staircase(conn, P, b["id"]).n_valid
+             for b in conn.execute("SELECT id FROM blocks WHERE session_id = ?", (sid,))}
+    assert after == before                              # every run continues where it stopped
+    nxt = engine.next_trial(conn, P, sid)
+    assert nxt["type"] == "trial"
+
+
+def test_interrupted_training_continues_same_day_and_restarts_next_day(env):
+    conn, clock = env
+    rng = random.Random(6)
+    engine.create_assignment(conn, P)
+    run(conn, clock, engine.start_session(conn, P), rng)
+    clock.advance(days=1)
+    sid = engine.start_session(conn, P)
+    for _ in range(50):
+        spec = engine.next_trial(conn, P, sid)
+        clock.advance(seconds=4)
+        engine.submit_response(conn, P, spec["trial_id"], browser_report(spec, answer(conn, spec, rng)))
+    engine.next_trial(conn, P, sid)
+    clock.advance(minutes=5)
+    assert engine.next_trial(conn, P, sid)["reason"] == "interrupted"
+    clock.advance(seconds=61)
+    engine.resume_session(conn, P, sid)
+    run(conn, clock, sid, rng)
+    counted = conn.execute(
+        "SELECT COUNT(*) FROM trials WHERE session_id = ? AND COALESCE(invalid_reason,'') NOT LIKE 'interrupted%'",
+        (sid,)).fetchone()[0]
+    assert counted == 150
+
+
+def test_client_events_are_logged(env):
+    conn, _ = env
+    sid = engine.start_session(conn, P, mode="practice")
+    engine.log_client_event(conn, sid, "page_closing", {"note": "x"})
+    assert conn.execute("SELECT COUNT(*) FROM events WHERE kind = 'client_page_closing'").fetchone()[0] == 1
+    with pytest.raises(engine.EngineError):
+        engine.log_client_event(conn, sid, "anything")

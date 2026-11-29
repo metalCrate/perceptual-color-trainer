@@ -4,21 +4,30 @@ A local tool for a single-participant colour perceptual-learning experiment:
 sequential-reference 2IFC discrimination in CIELAB, 3-down/1-up staircases,
 shared-Bayer spatially dithered patches, SQLite storage.
 
-**Status: M1 (practice only).** One practice staircase runs end to end on a
-colour that is not part of the experiment. Registered sessions (baseline,
-training, checkpoints), the assignment and the day schedule arrive in M2.
+**Status: M2.** Practice, baseline, training and Day 14/28 checkpoint sessions
+for the 2IFC discrimination task. Further tasks (matching, delayed
+estimation, speeded search) are planned on the same engine.
 
 ## Run (Windows PowerShell)
 
     python -m venv .venv
     .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-    .venv\Scripts\python.exe -m ctrainer serve --db practice.db
+    .venv\Scripts\python.exe -m ctrainer assign      # once, before the first real session
+    .venv\Scripts\python.exe -m ctrainer serve
 
-Open http://127.0.0.1:8010/ in Chrome or Edge at 100% zoom. Press `1` or `2`
-to answer, `Esc` to stop. Afterwards:
+Open http://127.0.0.1:8010/ in Chrome or Edge at 100% zoom. The page offers
+today's session (baseline, training or checkpoint) and practice. Press `1` or
+`2` to answer, `Esc` to pause. Long sessions run in parts of up to 15 minutes
+with a break of at least a minute; an unfinished baseline continues the next
+day. Researcher commands (all default to `experiment.db`):
 
-    .venv\Scripts\python.exe -m ctrainer status --db practice.db
-    .venv\Scripts\python.exe -m ctrainer export --db practice.db --out trials.csv
+    python -m ctrainer status            # progress, flags; never names regions or roles
+    python -m ctrainer verify            # re-derive the assignment, integrity checks
+    python -m ctrainer export --out trials.csv   # region columns blanked unless --include-regions
+    python -m ctrainer unblind --confirm # prints roles; logged
+
+Back up `experiment.db` (with its -wal file, or after stopping the server)
+regularly: the assignment seed exists only there.
 
 Tests: `.venv\Scripts\python.exe -m pytest -q`
 
@@ -34,7 +43,9 @@ Tests: `.venv\Scripts\python.exe -m pytest -q`
 | `ctrainer/engine.py` | Sessions, trial generation, validation, atomic commit |
 | `ctrainer/store.py` | SQLite schema with append-only and commit-once triggers |
 | `ctrainer/api.py`, `ctrainer/static/` | Participant page and its JSON API |
-| `ctrainer/__main__.py` | `serve`, `status`, `export` |
+| `ctrainer/assignment.py` | Seeded holdout / matched-training assignment (amendment A1) |
+| `ctrainer/psi.py`, `scripts/compare_psi.py` | Psi method and its simulated comparison with the staircase (not used in sessions) |
+| `ctrainer/__main__.py` | `serve`, `assign`, `verify`, `status`, `export`, `unblind` |
 
-See `docs/m1-notes.md` for interpretations of registered rules and the
+See `docs/design-notes.md` for interpretations of registered rules and the
 engineering defaults that still need research-lead confirmation.

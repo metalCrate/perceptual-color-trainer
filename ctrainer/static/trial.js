@@ -32,8 +32,21 @@ sizeCanvas();
 clearCanvas();
 window.addEventListener("resize", sizeCanvas);
 
-window.addEventListener("blur", () => { focusLost = true; });
-document.addEventListener("visibilitychange", () => { if (document.hidden) focusLost = true; });
+// Interruptions are logged server-side so they can be interpreted later.
+function clientEvent(kind, detail) {
+  if (!sessionId) return;
+  try {
+    const blob = new Blob([JSON.stringify({ kind, detail: detail || {} })], { type: "application/json" });
+    navigator.sendBeacon(`/api/session/${sessionId}/event`, blob);
+  } catch (err) { /* logging must never break a trial */ }
+}
+window.addEventListener("blur", () => { focusLost = true; clientEvent("window_blur"); });
+window.addEventListener("focus", () => clientEvent("window_focus"));
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) focusLost = true;
+  clientEvent(document.hidden ? "page_hidden" : "page_visible");
+});
+window.addEventListener("pagehide", () => clientEvent("page_closing"));
 
 function setBackground(rgb) {
   bg = rgb;
@@ -240,8 +253,10 @@ async function loop(mode) {
       return;
     }
     if (spec.type === "pause") {
-      finish(`Part ${spec.part} finished. Take a break of at least a minute, then press Continue.` +
-        " You can also stop here and continue later today.");
+      finish(spec.reason === "interrupted"
+        ? "The session was interrupted. Everything up to the last answered trial is saved. Press Continue when ready."
+        : `Part ${spec.part} finished. Take a break of at least a minute, then press Continue.` +
+          " You can also stop here and continue later today.");
       return;
     }
     applyFrame(spec);
