@@ -67,3 +67,55 @@ class Psi:
         sd_log = float(np.sqrt((post * (np.log(x79) - mean_log) ** 2).sum()))
         return {"threshold": float(np.exp(mean_log)), "ci95": (float(np.exp(mean_log - 1.96 * sd_log)),
                                                               float(np.exp(mean_log + 1.96 * sd_log)))}
+
+
+class PsiController:
+    """Psi as a measurement controller with the staircase's interface.
+
+    State is rebuilt by replaying the valid, non-anchor responses, exactly
+    like the staircase. Each response is tied to the level that was shown,
+    which Psi itself chose, so replaying the outcomes reproduces the run.
+    """
+
+    def __init__(self, cfg: dict):
+        self.cfg = cfg
+        self.n_trials = int(cfg["trials"])
+        self.psi = Psi(lapse=float(cfg["lapse"]), x_min=float(cfg["x_min"]), x_max=float(cfg["x_max"]),
+                       n_x=int(cfg["n_x"]))
+        self.n_valid = 0
+        self._level = None
+
+    @property
+    def level(self) -> float:
+        """Next level to show; computed only when asked (replays skip it)."""
+        if self._level is None:
+            self._level = self.psi.next_level()
+        return self._level
+
+    @property
+    def finished(self) -> bool:
+        return self.n_valid >= self.n_trials
+
+    def update(self, correct: bool, level: float | None = None) -> None:
+        """Apply a response. ``level`` is the level actually shown (stored with the trial)."""
+        if self.finished:
+            raise RuntimeError("Psi run already finished")
+        self.psi.update(self.level if level is None else float(level), bool(correct))
+        self.n_valid += 1
+        self._level = None
+
+    def estimate(self) -> dict:
+        e = self.psi.estimate()
+        return {"status": "ok" if self.finished else "provisional", "method": "psi",
+                "threshold": e["threshold"], "ci95": list(e["ci95"]), "n_valid": self.n_valid, "n_reversals": 0}
+
+    def snapshot(self) -> dict:
+        return {"method": "psi", "level": round(self.level, 6), "n_valid": self.n_valid, "finished": self.finished}
+
+    @classmethod
+    def replay(cls, cfg: dict, trials) -> "PsiController":
+        """``trials``: (level_shown, correct) pairs in order."""
+        c = cls(cfg)
+        for level, correct in trials:
+            c.update(bool(correct), level)
+        return c

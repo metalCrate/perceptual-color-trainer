@@ -32,6 +32,7 @@ from ctrainer import dither
 from ctrainer.color import delta_e00, lab_to_srgb8
 from ctrainer.deviant import OutOfGamutError, solve_foil
 from ctrainer.protocol import Protocol
+from ctrainer.psi import PsiController
 from ctrainer.staircase import Staircase
 from ctrainer.store import dumps, log_event
 
@@ -343,14 +344,43 @@ def pause_session(conn, session_id: str, reason: str = "participant") -> dict:
     return {"status": "paused"}
 
 
-def _end_part(conn, sid, reason) -> None:
+def _end_part(conn, sid, reason, at: str | None = None) -> None:
     part = _last_part(conn, sid)
     if part is not None and part["ended_at"] is None:
         conn.execute(
             "UPDATE session_parts SET ended_at = ?, end_reason = ? WHERE session_id = ? AND part = ?",
-            (utc_now(), reason, sid, part["part"]),
+            (at or utc_now(), reason, sid, part["part"]),
         )
         log_event(conn, "part_ended", sid, part=part["part"], reason=reason)
+
+
+def _void_pending(conn, sid, reason) -> None:
+    """A trial that was handed out but never answered is closed as invalid, never re-shown."""
+    for t in conn.execute("SELECT id FROM trials WHERE session_id = ? AND status = 'pending'", (sid,)).fetchall():
+        conn.execute(
+            "UPDATE trials SET status = 'invalid', invalid_reason = ?, committed_at = ? WHERE id = ?",
+            (reason, utc_now(), t["id"]),
+        )
+        log_event(conn, "trial_voided", sid, trial_id=t["id"], reason=reason)
+
+
+def _last_activity(conn, sid) -> datetime:
+    part = _last_part(conn, sid)
+    times = [part["started_at"]] if part else []
+    row = conn.execute(
+        "SELECT MAX(created_at), MAX(committed_at) FROM trials WHERE session_id = ?", (sid,)
+    ).fetchone()
+    times += [t for t in row if t]
+    return max(_parse(t) for t in times)
+
+
+def log_client_event(conn, session_id: str, kind: str, detail: dict | None = None) -> dict:
+    if kind not in ("page_hidden", "page_visible", "page_closing", "window_blur", "window_focus", "error"):
+        raise EngineError(f"unknown client event: {kind}")
+    with _tx(conn):
+        _session(conn, session_id)
+        log_event(conn, f"client_{kind}", session_id, **(detail or {}))
+    return {"logged": True}
 
 
 def resume_session(conn, protocol: Protocol, session_id: str) -> dict:
@@ -366,11 +396,12 @@ def resume_session(conn, protocol: Protocol, session_id: str) -> dict:
         need = protocol.raw["session"]["min_break_seconds"]
         if waited < need:
             raise EngineError(f"take a break of at least {need} s before continuing")
+        _void_pending(conn, session_id, "interrupted:paused")
         conn.execute(
             "INSERT INTO session_parts(session_id, part, started_at) VALUES (?,?,?)",
             (session_id, part["part"] + 1, utc_now()),
         )
-        log_event(conn, "part_started", session_id, part=part["part"] + 1)
+        log_event(conn, "part_started", session_id, part=part["part"] + 1, break_s=round(waited))
     return {"status": "running", "part": part["part"] + 1}
 
 
@@ -385,6 +416,7 @@ def _end_session_locked(conn, session_id, reason) -> None:
     if s["status"] != "active":
         return
     _end_part(conn, session_id, reason)
+    _void_pending(conn, session_id, "interrupted:session_closed")
     conn.execute("UPDATE sessions SET status = 'ended_early', ended_at = ? WHERE id = ?", (utc_now(), session_id))
     for b in conn.execute("SELECT * FROM blocks WHERE session_id = ? AND status = 'active'", (session_id,)).fetchall():
         conn.execute("UPDATE blocks SET status = 'stopped' WHERE id = ?", (b["id"],))
@@ -411,7 +443,8 @@ def _tracking(protocol: Protocol):
                                censor_consecutive_bound_hits=big)
 
 
-def block_staircase(conn, protocol: Protocol, block_id: str) -> Staircase:
+def block_staircase(conn, protocol: Protocol, block_id: str):
+    """Controller for a block: Psi for measurement runs, the staircase for training."""
     block = conn.execute("SELECT * FROM blocks WHERE id = ?", (block_id,)).fetchone()
     if block["role"] == "training":
         rows = conn.execute(
@@ -421,9 +454,11 @@ def block_staircase(conn, protocol: Protocol, block_id: str) -> Staircase:
         ).fetchall()
         return Staircase.replay(_tracking(protocol), [r["correct"] for r in rows])
     rows = conn.execute(
-        "SELECT correct FROM trials WHERE block_id = ? AND status = 'valid' AND is_anchor = 0 ORDER BY seq",
-        (block_id,),
+        "SELECT correct, requested_de00 FROM trials WHERE block_id = ? AND status = 'valid' AND is_anchor = 0"
+        " ORDER BY seq", (block_id,),
     ).fetchall()
+    if protocol.raw.get("measurement", {}).get("method") == "psi":
+        return PsiController.replay(protocol.raw["measurement"], [(r["requested_de00"], r["correct"]) for r in rows])
     return Staircase.replay(protocol.staircase, [r["correct"] for r in rows])
 
 
@@ -517,12 +552,16 @@ def _next_trial_locked(conn, protocol, sid) -> dict:
     if part["ended_at"] is not None:
         return {"type": "pause", "reason": part["end_reason"], "part": part["part"], **_progress(conn, sid)}
 
-    pending = conn.execute(
-        "SELECT * FROM trials WHERE session_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1", (sid,)
-    ).fetchone()
-    if pending is not None:
-        log_event(conn, "trial_reissued", sid, trial_id=pending["id"])
-        return {**_client_spec(protocol, pending), **_progress(conn, sid)}
+    # Interruption: the page went away (crash, closed tab, sleep) while a part was running.
+    last = _last_activity(conn, sid)
+    idle = (_clock() - last).total_seconds()
+    if idle > protocol.raw["session"]["inactivity_seconds"]:
+        _void_pending(conn, sid, "interrupted:inactive")
+        _end_part(conn, sid, "interrupted", at=_iso(last))
+        log_event(conn, "interruption_detected", sid, idle_s=round(idle))
+        return {"type": "pause", "reason": "interrupted", "part": part["part"], **_progress(conn, sid)}
+    # A trial handed out but not answered (page reloaded mid-trial) is voided, never re-shown.
+    _void_pending(conn, sid, "interrupted:reloaded")
 
     blocks = _active_blocks(conn, protocol, sid)
     if not blocks:
@@ -663,7 +702,9 @@ def _submit_locked(conn, protocol, trial_id, report) -> dict:
     if block_done:
         _finish_block(conn, protocol, block)
     if block["role"] == "training":
-        n = conn.execute("SELECT COUNT(*) FROM trials WHERE session_id = ? AND status != 'pending'", (sid,)).fetchone()[0]
+        n = conn.execute(
+            "SELECT COUNT(*) FROM trials WHERE session_id = ? AND status != 'pending'"
+            " AND COALESCE(invalid_reason, '') NOT LIKE 'interrupted%'", (sid,)).fetchone()[0]
         if n >= int(protocol.raw["schedule"]["training"]["trials_per_session"]):
             for b in conn.execute("SELECT * FROM blocks WHERE session_id = ? AND status = 'active'", (sid,)).fetchall():
                 _finish_block(conn, protocol, b)
@@ -678,7 +719,7 @@ def _submit_locked(conn, protocol, trial_id, report) -> dict:
 
 def _finish_block(conn, protocol, block) -> None:
     sc = block_staircase(conn, protocol, block["id"])
-    result = sc.snapshot() if block["role"] == "training" else {**sc.estimate(), "reversals": sc.reversal_levels}
+    result = sc.snapshot() if block["role"] == "training" else {**sc.estimate(), "reversals": getattr(sc, "reversal_levels", [])}
     conn.execute("UPDATE blocks SET status = 'finished', result = ? WHERE id = ?", (dumps(result), block["id"]))
     if block["plan_item_id"]:
         conn.execute("UPDATE plan_items SET status = 'done' WHERE id = ?", (block["plan_item_id"],))

@@ -40,6 +40,12 @@ class ResponseReport(BaseModel):
     dpr: float | None = None
 
 
+class ClientEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: str = Field(max_length=40)
+    detail: dict[str, Any] = Field(default_factory=dict)
+
+
 def create_app(db_path: str | None = None, protocol_path: str | None = None, practice_region: str = "P1") -> FastAPI:
     db_path = db_path or os.environ.get("CTRAINER_DB", "experiment.db")
     protocol = Protocol.load(protocol_path) if protocol_path else Protocol.load()
@@ -82,6 +88,14 @@ def create_app(db_path: str | None = None, protocol_path: str | None = None, pra
         with lock:
             try:
                 return engine.pause_session(conn, session_id)
+            except engine.EngineError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/session/{session_id}/event")
+    def client_event(session_id: str, ev: ClientEvent):
+        with lock:
+            try:
+                return engine.log_client_event(conn, session_id, ev.kind, ev.detail)
             except engine.EngineError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
 

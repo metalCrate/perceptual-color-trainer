@@ -101,7 +101,8 @@ def cmd_status(args) -> None:
                 thr = "-" if res["threshold"] is None else f"{res['threshold']:.3f} dE00"
                 label = b["region_id"] if s["mode"] == "practice" else "---"  # region hidden: repeat counts would reveal roles
                 print(f"   block {b['seq']}: {label:<3} {b['status']:<8} {res['status']:<22} threshold {thr}"
-                      f"  ({res['n_valid']} valid, {res['n_reversals']} reversals)")
+                      + (f"  95% CI {res['ci95'][0]:.2f}-{res['ci95'][1]:.2f}" if res.get("ci95") else "")
+                      + f"  ({res['n_valid']} valid, {res.get('method', 'staircase')})")
             else:
                 print(f"   block {b['seq']}: {b['status']}")
         inv = conn.execute(

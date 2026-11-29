@@ -82,3 +82,26 @@ of the expected pixels, or alpha is not 255.
   and the L*=50 surround. L2's darker deviant reaches the surround grey near
   4 dE00; a 4 px black frame around the patch (amendment A4) keeps its
   edge distinct.
+
+## Measurement method (amendment A5)
+
+Baseline, checkpoint and practice runs use Psi (`ctrainer/psi.py`) for 40
+valid non-anchor trials. The controller is rebuilt from the stored
+(level shown, correct) pairs, so it is reproducible from the trial log. The
+block result stores the estimated 79.4%-correct level and its 95% interval.
+Training keeps the registered 3-down/1-up staircase.
+
+## Interruptions
+
+* Same day: if a running part has had no trial activity for 60 s (crash,
+  closed tab, sleep), the next request closes the part as `interrupted` at
+  the time of the last activity. A trial handed out but never answered is
+  voided (`interrupted:inactive`, `interrupted:reloaded`,
+  `interrupted:paused`) and never re-shown. Continue requires the normal
+  break; every run then carries on where it stopped.
+* Next day: an open session is closed (`day_over`). Unfinished measurement
+  runs restart from scratch next time (their trials remain in the database);
+  training starts a fresh day's session.
+* The page reports `page_hidden`, `page_visible`, `page_closing`,
+  `window_blur` and `window_focus` to the event log (best effort).
+* Voided trials do not count toward the 150 training trials.
