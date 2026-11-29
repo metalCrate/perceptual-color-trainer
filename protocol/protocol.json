@@ -1,6 +1,6 @@
 {
   "protocol_id": "color-pl-n1",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "status": "DRAFT: charter values plus research-lead decisions of 2026-11-29 (see amendments).",
   "color": {
     "space": "CIELAB",
@@ -242,7 +242,9 @@
     "max_sessions_per_local_day": 1,
     "note": "A day's session may be split into pausable parts of at most 15 minutes active time each (research lead, 2026-11-29).",
     "inactivity_seconds": 60,
-    "interruptions": "A part with no trial activity for 60 s is closed as 'interrupted' at the time of the last activity; a trial handed out but never answered is voided as invalid ('interrupted:*') and never re-shown; continuing needs the normal break. Same-day continuation resumes every run where it stopped. A session still open at the next day is closed ('day_over'): unfinished measurement runs restart from scratch next time (their trials are kept), training starts a new day's session. Client page events (hidden, visible, closing, blur, focus) are logged."
+    "interruptions": "A part with no trial activity for 60 s is closed as 'interrupted' at the time of the last activity; a trial handed out but never answered is voided as invalid ('interrupted:*') and never re-shown; continuing needs the normal break. Same-day continuation resumes every run where it stopped. A session still open at the next study day (04:00) is closed ('day_over'): unfinished measurement runs restart from scratch next time (their trials are kept), training starts a new day's session. Client page events (hidden, visible, closing, blur, focus) are logged.",
+    "day_rollover_hour": 4,
+    "day_rollover_note": "A study day runs from 04:00 to 04:00 local time, so a session started in the evening is not cut at midnight. 'One session per local day' and day numbering use this study day."
   },
   "rendering_status": {
     "numerical_gate": "PASS_PENDING_INDEPENDENT_REVIEW (historical; evidence not in this workspace)",
@@ -309,6 +311,11 @@
       "id": "A6",
       "date": "2026-11-29",
       "text": "Secondary task suite added at the research lead's request (all tasks daily, target 25-30 min): colour matching by adjustment (isolated and coloured surround), delayed estimation of hue (Zhang & Luck 2008) and speeded odd-one-out with an adaptive display duration. Each runs a fixed measurement block at baseline, Day 14 and Day 28, and a training block on other days. Colours within holdout_exclusion_de00 of any holdout region are excluded so the tasks cannot train the holdouts. Parameters are proposed defaults pending review. Category labels may follow; crossmodal cueing was dropped."
+    },
+    {
+      "id": "A7",
+      "date": "2026-11-29",
+      "text": "PROPOSED, pending research-lead decision: the study day rolls over at 04:00 local time instead of midnight (session.day_rollover_hour). Prompted by a Day-1 baseline session closed at 00:00 after two parts. Applies from the day the update is installed; earlier sessions keep their recorded dates."
     }
   ],
   "measurement": {

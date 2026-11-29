@@ -49,8 +49,18 @@ def _clock() -> datetime:
     return datetime.now(timezone.utc)
 
 
+_ROLLOVER: dict[str, int] = {}
+
+
+def _rollover_hour() -> int:
+    if "h" not in _ROLLOVER:
+        _ROLLOVER["h"] = int(Protocol.load().raw["session"].get("day_rollover_hour", 0))
+    return _ROLLOVER["h"]
+
+
 def _today() -> date:
-    return _clock().astimezone().date()
+    """The study day: local date, rolling over at ``session.day_rollover_hour`` (04:00)."""
+    return (_clock().astimezone() - timedelta(hours=_rollover_hour())).date()
 
 
 def _parse(ts: str) -> datetime:

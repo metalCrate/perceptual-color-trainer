@@ -164,3 +164,11 @@ cloud service, no new account or server. Rules are in `ctrainer/sync.py`:
 - Screens differ, so each session records its device and `today` warns when a
   checkpoint would run on a device other than the one that ran most of the
   baseline. Analysis can stratify training by device.
+
+## Study day (proposed amendment A7)
+
+A study day runs from 04:00 to 04:00 local time (`session.day_rollover_hour`).
+A Day-1 baseline started in the evening was closed at midnight after two
+parts; with the 04:00 rollover such a session can finish, and the next
+session still cannot start before the following morning. Sessions recorded
+before the update keep their dates.
