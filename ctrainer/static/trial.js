@@ -149,8 +149,8 @@ function waitForResponse(windowMs) {
       resolve({ response: value, rt: value === null ? null : performance.now() - t0 });
     };
     const onKey = (e) => {
-      if (e.key === "1") finish(1);
-      else if (e.key === "2") finish(2);
+      if (e.key === "1" || e.key === "ArrowLeft") finish(1);
+      else if (e.key === "2" || e.key === "ArrowRight") finish(2);
     };
     window.addEventListener("keydown", onKey);
     document.getElementById("r1").onclick = () => finish(1);
@@ -193,7 +193,7 @@ async function runTrial(spec) {
     { name: "isi", ms: T.isi },
     { name: "interval_2", ms: T.interval_2, img: i2 },
   ]);
-  promptEl.textContent = "Which interval differed? Press 1 or 2.";
+  promptEl.textContent = "Which interval differed? 1 / \u2190 or 2 / \u2192";
   const { response, rt } = await waitForResponse(T.response_window);
   promptEl.textContent = "";
 
@@ -227,8 +227,16 @@ function applyFrame(spec) {
   canvas.style.outline = px ? `${px}px solid rgb(${c[0]}, ${c[1]}, ${c[2]})` : "none";
 }
 
+function deviceId() {
+  try {
+    let id = localStorage.getItem("ctrainer_device_id");
+    if (!id) { id = crypto.randomUUID(); localStorage.setItem("ctrainer_device_id", id); }
+    return id;
+  } catch (err) { return null; }
+}
+
 function clientInfo() {
-  return { user_agent: navigator.userAgent.slice(0, 400), dpr: window.devicePixelRatio || 1,
+  return { device_id: deviceId(), user_agent: navigator.userAgent.slice(0, 400), dpr: window.devicePixelRatio || 1,
     screen: [screen.width, screen.height], frame_ms: frameMs };
 }
 
@@ -248,15 +256,18 @@ async function loop(mode) {
       return;
     }
     const spec = await api(`/api/session/${sessionId}/next`, {});
+    setProgress(spec.progress);
     if (spec.type === "done") {
-      finish(spec.reason === "completed" ? "Session complete. Thank you." : `Session ended (${spec.reason}).`);
+      const text = spec.reason === "completed" ? "Session complete. Thank you." : `Session ended (${spec.reason}).`;
+      finish(text, await summaryText(true));
       return;
     }
     if (spec.type === "pause") {
-      finish(spec.reason === "interrupted"
+      const text = spec.reason === "interrupted"
         ? "The session was interrupted. Everything up to the last answered trial is saved. Press Continue when ready."
         : `Part ${spec.part} finished. Take a break of at least a minute, then press Continue.` +
-          " You can also stop here and continue later today.");
+          " You can also stop here and continue later today.";
+      finish(text, await summaryText(false));
       return;
     }
     setBackground(spec.background_rgb);
@@ -273,6 +284,7 @@ async function loop(mode) {
 async function begin(kind) {
   disableButtons(true);
   messageEl.textContent = "";
+  statsEl.textContent = "";
   stopRequested = false;
   try {
     frameMs = await measureFrame();
@@ -295,13 +307,44 @@ async function begin(kind) {
 
 let currentMode = null;
 
-function finish(text) {
+function setProgress(p) {
+  if (typeof p === "number") progressFill.style.width = `${Math.round(p * 1000) / 10}%`;
+}
+
+const fmtMin = (s) => (s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`);
+
+// Time and progress always; performance only on training days (never per
+// colour, never compared with earlier days, so measurement stays blind).
+async function summaryText(final) {
+  let s;
+  try { s = await (await fetch(`/api/session/${sessionId}/summary`)).json(); } catch (err) { return ""; }
+  if (!s || s.active_s === undefined) return "";
+  const lines = [`Active time so far: ${fmtMin(s.active_s)} in ${s.parts} part${s.parts === 1 ? "" : "s"}.` +
+    (final || s.estimated_left_s === null ? "" : ` About ${fmtMin(s.estimated_left_s)} left (${Math.round(s.progress * 100)}% done).`)];
+  const p = s.performance || {};
+  if (p.discrimination) lines.push(`Discrimination today: ${Math.round(p.discrimination.accuracy * 100)}% correct` +
+    " (difficulty adapts to keep this near 80%).");
+  if (p.matching) {
+    const m = Object.entries(p.matching).map(([k, v]) => `${k} ${v.median_de00.toFixed(1)}`).join(", ");
+    lines.push(`Matching today, median error in \u0394E00: ${m}.`);
+  }
+  if (p.delayed) {
+    const d = Object.entries(p.delayed).map(([k, v]) => `${v.mean_abs_error_deg.toFixed(0)}\u00b0 with ${k.split("_").pop()} colour${k.endsWith("_1") ? "" : "s"}`).join(", ");
+    lines.push(`Colour memory today, mean error: ${d}.`);
+  }
+  if (p.speeded) lines.push(`Quick search today: ${Math.round(p.speeded.accuracy * 100)}% correct` +
+    (p.speeded.duration_threshold_ms ? `, display time ${Math.round(p.speeded.duration_threshold_ms)} ms.` : "."));
+  return lines.join("\n");
+}
+
+function finish(text, details) {
   body.classList.remove("running", "responding");
   if (typeof showDiscriminationCanvas === "function") showDiscriminationCanvas();
   respondEl.hidden = true;
   clearCanvas();
   promptEl.textContent = "";
   messageEl.textContent = text;
+  statsEl.textContent = details || "";
   refreshToday();
 }
 
@@ -312,6 +355,8 @@ function disableButtons(v) {
 }
 
 const practiceBtn = document.getElementById("practice");
+const statsEl = document.getElementById("stats");
+const progressFill = document.getElementById("progressfill");
 const practiceTask = document.getElementById("practicetask");
 const todayEl = document.getElementById("today");
 

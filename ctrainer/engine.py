@@ -575,10 +575,73 @@ def _part_elapsed(conn, sid) -> float:
     return (_clock() - _parse(part["started_at"])).total_seconds()
 
 
-def _progress(conn, sid) -> dict:
+def _progress(conn, sid, protocol: Protocol | None = None) -> dict:
     n = sum(conn.execute(f"SELECT COUNT(*) FROM {t} WHERE session_id = ? AND status != 'pending'", (sid,)).fetchone()[0]
             for t in ("trials", "task_trials"))
-    return {"trials_done": n, **_remaining(conn, sid)}
+    return {"trials_done": n, "progress": round(_fraction_done(conn, sid, protocol or Protocol.load()), 4),
+            **_remaining(conn, sid)}
+
+
+_COUNTED = "status != 'pending' AND COALESCE(invalid_reason, '') NOT LIKE 'interrupted%'"
+
+
+def _fraction_done(conn, sid, protocol) -> float:
+    """Share of today's planned work that is done. Contains no region or role."""
+    done = target = 0.0
+    psi_n = int(protocol.raw["measurement"]["trials"])
+    training = False
+    for b in conn.execute("SELECT * FROM blocks WHERE session_id = ? AND status IN ('active', 'finished')", (sid,)):
+        if b["role"] == "training":
+            training = True
+            continue
+        target += psi_n
+        if b["status"] == "finished":
+            done += psi_n
+        else:
+            done += min(psi_n, conn.execute(
+                "SELECT COUNT(*) FROM trials WHERE block_id = ? AND status = 'valid' AND is_anchor = 0",
+                (b["id"],)).fetchone()[0])
+    if training:
+        per = int(protocol.raw["schedule"]["training"]["trials_per_session"])
+        target += per
+        done += min(per, conn.execute(f"SELECT COUNT(*) FROM trials WHERE session_id = ? AND {_COUNTED}",
+                                      (sid,)).fetchone()[0])
+    for b in conn.execute("SELECT * FROM task_blocks WHERE session_id = ? AND status IN ('active', 'finished')", (sid,)):
+        target += b["n_trials"]
+        done += b["n_trials"] if b["status"] == "finished" else min(b["n_trials"], _counted(conn, b["id"]))
+    return done / target if target else 0.0
+
+
+def _active_seconds(conn, sid) -> float:
+    total = 0.0
+    for p in conn.execute("SELECT * FROM session_parts WHERE session_id = ?", (sid,)):
+        end = _parse(p["ended_at"]) if p["ended_at"] else _clock()
+        total += max(0.0, (end - _parse(p["started_at"])).total_seconds())
+    return total
+
+
+def session_summary(conn, protocol: Protocol, session_id: str) -> dict:
+    """Shown at breaks, between tasks and at the end. Time and progress always;
+    performance only for training sessions (which already give feedback), and
+    never per region or compared with earlier days."""
+    s = _session(conn, session_id)
+    frac = _fraction_done(conn, session_id, protocol)
+    active = _active_seconds(conn, session_id)
+    left = active * (1 - frac) / frac if frac >= 0.05 else None
+    out = {"mode": s["mode"], "progress": round(frac, 4), "active_s": round(active),
+           "estimated_left_s": None if left is None else round(left),
+           "parts": conn.execute("SELECT COUNT(*) FROM session_parts WHERE session_id = ?", (session_id,)).fetchone()[0]}
+    if s["mode"] == "training":
+        perf = {}
+        row = conn.execute(
+            "SELECT COUNT(*) n, SUM(correct) c FROM trials WHERE session_id = ? AND status = 'valid' AND is_anchor = 0",
+            (session_id,)).fetchone()
+        if row["n"]:
+            perf["discrimination"] = {"trials": row["n"], "accuracy": round(row["c"] / row["n"], 3)}
+        for b in conn.execute("SELECT * FROM task_blocks WHERE session_id = ? AND status = 'finished'", (session_id,)):
+            perf[b["task"]] = json.loads(b["result"])
+        out["performance"] = perf
+    return out
 
 
 def _active_blocks(conn, protocol, sid) -> list[sqlite3.Row]:
@@ -593,10 +656,10 @@ def _active_blocks(conn, protocol, sid) -> list[sqlite3.Row]:
 def _next_trial_locked(conn, protocol, sid) -> dict:
     session = _session(conn, sid)
     if session["status"] != "active":
-        return {"type": "done", "reason": session["status"], **_progress(conn, sid)}
+        return {"type": "done", "reason": session["status"], **_progress(conn, sid, protocol)}
     part = _last_part(conn, sid)
     if part["ended_at"] is not None:
-        return {"type": "pause", "reason": part["end_reason"], "part": part["part"], **_progress(conn, sid)}
+        return {"type": "pause", "reason": part["end_reason"], "part": part["part"], **_progress(conn, sid, protocol)}
 
     # Interruption: the page went away (crash, closed tab, sleep) while a part was running.
     last = _last_activity(conn, sid)
@@ -605,7 +668,7 @@ def _next_trial_locked(conn, protocol, sid) -> dict:
         _void_pending(conn, sid, "interrupted:inactive")
         _end_part(conn, sid, "interrupted", at=_iso(last))
         log_event(conn, "interruption_detected", sid, idle_s=round(idle))
-        return {"type": "pause", "reason": "interrupted", "part": part["part"], **_progress(conn, sid)}
+        return {"type": "pause", "reason": "interrupted", "part": part["part"], **_progress(conn, sid, protocol)}
     # A trial handed out but not answered (page reloaded mid-trial) is voided, never re-shown.
     _void_pending(conn, sid, "interrupted:reloaded")
 
@@ -615,14 +678,14 @@ def _next_trial_locked(conn, protocol, sid) -> dict:
     ).fetchone()
     if not blocks and task_block is None:
         _complete_session(conn, sid)
-        return {"type": "done", "reason": "completed", **_progress(conn, sid)}
+        return {"type": "done", "reason": "completed", **_progress(conn, sid, protocol)}
 
     if _part_elapsed(conn, sid) > protocol.raw["session"]["max_active_seconds_per_part"]:
         _end_part(conn, sid, "time")
-        return {"type": "pause", "reason": "time", "part": part["part"], **_progress(conn, sid)}
+        return {"type": "pause", "reason": "time", "part": part["part"], **_progress(conn, sid, protocol)}
 
     if task_block is not None:
-        return {**_next_task_trial(conn, protocol, session, task_block), **_progress(conn, sid)}
+        return {**_next_task_trial(conn, protocol, session, task_block), **_progress(conn, sid, protocol)}
 
     n_session = conn.execute("SELECT COUNT(*) FROM trials WHERE session_id = ?", (sid,)).fetchone()[0] + 1
     rng = random.Random(f"{session['rng_seed']}:{n_session}")
@@ -662,7 +725,7 @@ def _next_trial_locked(conn, protocol, sid) -> dict:
          stim["ref_sha"], stim["dev_sha"], deviant_interval, dumps(sc.snapshot()), "pending", stim["bg_min"]),
     )
     trial = conn.execute("SELECT * FROM trials WHERE id = ?", (trial_id,)).fetchone()
-    return {**_client_spec(protocol, trial), **_progress(conn, sid)}
+    return {**_client_spec(protocol, trial), **_progress(conn, sid, protocol)}
 
 
 def _complete_session(conn, sid) -> None:

@@ -279,13 +279,32 @@ const TASK_TITLES = {
 };
 let lastTask = null;
 
+// Self-paced screen between tasks: what comes next, time so far and left.
+async function taskIntro(task) {
+  const details = await summaryText(false);
+  body.classList.add("responding");
+  promptEl.textContent = `${TASK_TITLES[task]}\n\n${details}\n\nPress Space or click to start.`;
+  await new Promise((resolve) => {
+    const go = (e) => {
+      if (e.type === "keydown" && e.key !== " ") return;
+      window.removeEventListener("keydown", go);
+      promptEl.removeEventListener("click", go);
+      resolve();
+    };
+    window.addEventListener("keydown", go);
+    promptEl.addEventListener("click", go);
+  });
+  body.classList.remove("responding");
+  promptEl.textContent = "";
+}
+
 async function runTaskTrial(spec) {
   canvas.hidden = true;
   taskCanvas.hidden = false;
   if (spec.task !== lastTask) {
     lastTask = spec.task;
     tClear();
-    await showFeedback(TASK_TITLES[spec.task], 3500);
+    await taskIntro(spec.task);
   }
   if (spec.task === "matching") await runMatching(spec);
   else if (spec.task === "delayed") await runDelayed(spec);

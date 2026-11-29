@@ -191,3 +191,47 @@ def test_status_and_export_cover_tasks_blind(env, tmp_path, capsys):
         if r["status"] == "valid":
             keys = set(json.loads(r["score"]))
             assert not keys & {"match_lab", "match_rgb", "target_hue", "response_hue"}
+
+
+def test_progress_and_summary_stay_blind(env):
+    conn, clock = env
+    rng = random.Random(13)
+    engine.create_assignment(conn, P)
+    sid = engine.start_session(conn, P)
+    seen = []
+    for _ in range(60):
+        spec = engine.next_trial(conn, P, sid)
+        seen.append(spec["progress"])
+        clock.advance(seconds=4)
+        engine.submit_response(conn, P, spec["trial_id"], browser_report(spec, answer(conn, spec, rng)))
+    assert seen[0] == 0 and seen[-1] > 0 and seen == sorted(seen)
+    s = engine.session_summary(conn, P, sid)
+    assert "performance" not in s
+    assert s["estimated_left_s"] is None or s["estimated_left_s"] > 0
+    text = json.dumps(s)
+    for rid in P.raw["regions"]:
+        assert f'"{rid}"' not in text
+    run(conn, clock, sid, rng)
+    assert engine.session_summary(conn, P, sid)["progress"] == 1.0
+    clock.advance(days=1)
+    sid2 = engine.start_session(conn, P)
+    run(conn, clock, sid2, rng)
+    s2 = engine.session_summary(conn, P, sid2)
+    assert s2["progress"] == 1.0
+    perf = s2["performance"]
+    assert set(perf) == {"discrimination", "matching", "delayed", "speeded"}
+    assert 0.5 < perf["discrimination"]["accuracy"] < 1
+    for rid in P.raw["regions"]:
+        assert f'"{rid}"' not in json.dumps(s2)
+
+
+def test_summary_endpoint(tmp_path):
+    from fastapi.testclient import TestClient
+    from ctrainer.api import create_app
+    app = create_app(db_path=str(tmp_path / "s.db"))
+    with TestClient(app) as c:
+        sid = c.post("/api/session/start", json={"mode": "practice", "task": "speeded"}).json()["session_id"]
+        spec = c.post(f"/api/session/{sid}/next").json()
+        assert spec["progress"] == 0
+        s = c.get(f"/api/session/{sid}/summary").json()
+        assert s["mode"] == "practice" and "performance" not in s
