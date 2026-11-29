@@ -25,12 +25,13 @@ STATIC = Path(__file__).resolve().parent / "static"
 class StartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["practice", "registered"] = "practice"
+    task: Literal["matching", "delayed", "speeded"] | None = None
     client_info: dict[str, Any] = Field(default_factory=dict)
 
 
 class ResponseReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    response: int | None = None
+    response: int | dict[str, Any] | None = None
     rt_ms: float | None = Field(default=None, ge=0, le=600_000)
     durations_ms: dict[str, float] = Field(default_factory=dict)
     capture: dict[str, Any] = Field(default_factory=dict)
@@ -79,8 +80,9 @@ def create_app(db_path: str | None = None, protocol_path: str | None = None, pra
 
     @app.post("/api/session/start")
     def start(req: StartRequest):
-        regions = [practice_region] if req.mode == "practice" else None
-        sid = call(engine.start_session, mode=req.mode, region_ids=regions, client_info=req.client_info)
+        regions = [practice_region] if req.mode == "practice" and not req.task else None
+        sid = call(engine.start_session, mode=req.mode, region_ids=regions, client_info=req.client_info,
+                   practice_task=req.task)
         return {"session_id": sid, "background_rgb": engine.background_rgb(protocol)}
 
     @app.post("/api/session/{session_id}/pause")

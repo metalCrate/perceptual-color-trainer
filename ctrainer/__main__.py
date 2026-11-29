@@ -13,6 +13,7 @@ Nothing except ``unblind`` prints which regions are trained or held out.
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 import csv
 import json
 import sys
@@ -105,9 +106,16 @@ def cmd_status(args) -> None:
                       + f"  ({res['n_valid']} valid, {res.get('method', 'staircase')})")
             else:
                 print(f"   block {b['seq']}: {b['status']}")
+        for b in conn.execute("SELECT * FROM task_blocks WHERE session_id = ? ORDER BY seq", (s["id"],)):
+            n_valid = conn.execute("SELECT COUNT(*) FROM task_trials WHERE block_id = ? AND status = 'valid'",
+                                   (b["id"],)).fetchone()[0]
+            res = json.dumps(json.loads(b["result"]), separators=(",", ":")) if b["result"] else ""
+            print(f"   task {b['task']:<9} {b['role']:<8} {b['status']:<8} {n_valid}/{b['n_trials']} valid  {res}")
         inv = conn.execute(
+            "SELECT invalid_reason, COUNT(*) c FROM task_trials WHERE session_id = ? AND status = 'invalid'"
+            " GROUP BY invalid_reason UNION ALL "
             "SELECT invalid_reason, COUNT(*) c FROM trials WHERE session_id = ? AND status = 'invalid'"
-            " GROUP BY invalid_reason", (s["id"],)
+            " GROUP BY invalid_reason", (s["id"], s["id"])
         ).fetchall()
         for r in inv:
             print(f"   invalid: {r['invalid_reason']} x{r['c']}")
@@ -142,6 +150,38 @@ def cmd_export(args) -> None:
             w.writerow(["" if (k in hidden and r["mode"] != "practice") else r[k] for k in keys])
     note = "" if args.include_regions else " (region columns blanked for registered trials; --include-regions to unblind)"
     print(f"wrote {len(rows)} trials to {args.out}{note}")
+    _export_tasks(conn, args)
+
+
+# Score keys that carry no colour identity. Colours are blanked by default:
+# across many trials the colours a task never shows would outline the holdouts.
+_TASK_SAFE_KEYS = {"error_de00", "d_lstar", "d_cstar", "d_hue_deg", "context", "error_deg", "set_size",
+                   "delay_ms", "correct", "duration_ms", "rt_ms", "axis", "achieved_de00"}
+
+
+def _export_tasks(conn, args) -> None:
+    rows = conn.execute(
+        "SELECT t.id, t.session_id, s.mode, s.protocol_sha256, b.phase, b.role, t.task, b.seq AS block_seq, t.seq,"
+        " t.created_at, t.committed_at, t.status, t.invalid_reason, t.rt_ms, t.score, t.stimulus, t.response,"
+        " t.controller_before, t.client_report FROM task_trials t JOIN task_blocks b ON b.id = t.block_id"
+        " JOIN sessions s ON s.id = t.session_id ORDER BY s.started_at, b.seq, t.seq"
+    ).fetchall()
+    if not rows:
+        return
+    out = Path(args.out)
+    path = out.with_name(out.stem + "_tasks" + out.suffix)
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        keys = list(rows[0].keys())
+        w.writerow(keys)
+        for r in rows:
+            vals = dict(r)
+            if not args.include_regions and r["mode"] != "practice":
+                score = json.loads(r["score"] or "{}")
+                vals["score"] = json.dumps({k: v for k, v in score.items() if k in _TASK_SAFE_KEYS})
+                vals["stimulus"] = vals["response"] = ""
+            w.writerow([vals[k] for k in keys])
+    print(f"wrote {len(rows)} task trials to {path}")
 
 
 def main(argv=None) -> None:

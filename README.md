@@ -4,9 +4,10 @@ A local tool for a single-participant colour perceptual-learning experiment:
 sequential-reference 2IFC discrimination in CIELAB, 3-down/1-up staircases,
 shared-Bayer spatially dithered patches, SQLite storage.
 
-**Status: M2.** Practice, baseline, training and Day 14/28 checkpoint sessions
-for the 2IFC discrimination task. Further tasks (matching, delayed
-estimation, speeded search) are planned on the same engine.
+**Status: M3.** Practice, baseline, training and Day 14/28 checkpoint sessions
+for 2IFC discrimination plus three daily tasks on the same engine: colour
+matching by adjustment, delayed estimation of hue, and speeded odd-one-out
+(see `docs/design-notes.md`).
 
 ## Run (Windows PowerShell)
 
@@ -16,14 +17,15 @@ estimation, speeded search) are planned on the same engine.
     .venv\Scripts\python.exe -m ctrainer serve
 
 Open http://127.0.0.1:8010/ in Chrome or Edge at 100% zoom. The page offers
-today's session (baseline, training or checkpoint) and practice. Press `1` or
-`2` to answer, `Esc` to pause. Long sessions run in parts of up to 15 minutes
+today's session (baseline, training or checkpoint) and practice for each
+task. In discrimination press `1` or `2`; each task explains itself when it
+starts. `Esc` pauses. Long sessions run in parts of up to 15 minutes
 with a break of at least a minute; an unfinished baseline continues the next
 day. Researcher commands (all default to `experiment.db`):
 
     python -m ctrainer status            # progress, flags; never names regions or roles
     python -m ctrainer verify            # re-derive the assignment, integrity checks
-    python -m ctrainer export --out trials.csv   # region columns blanked unless --include-regions
+    python -m ctrainer export --out trials.csv   # also writes trials_tasks.csv; colours blanked unless --include-regions
     python -m ctrainer unblind --confirm # prints roles; logged
 
 Back up `experiment.db` (with its -wal file, or after stopping the server)
@@ -44,7 +46,8 @@ Tests: `.venv\Scripts\python.exe -m pytest -q`
 | `ctrainer/store.py` | SQLite schema with append-only and commit-once triggers |
 | `ctrainer/api.py`, `ctrainer/static/` | Participant page and its JSON API |
 | `ctrainer/assignment.py` | Seeded holdout / matched-training assignment (amendment A1) |
-| `ctrainer/psi.py`, `scripts/compare_psi.py` | Psi method and its simulated comparison with the staircase (not used in sessions) |
+| `ctrainer/psi.py`, `scripts/compare_psi.py` | Psi method (baseline and checkpoint thresholds) and its simulated comparison with the staircase |
+| `ctrainer/tasks/` | Matching, delayed estimation and speeded search: trial design, scoring, summaries |
 | `ctrainer/__main__.py` | `serve`, `assign`, `verify`, `status`, `export`, `unblind` |
 
 See `docs/design-notes.md` for interpretations of registered rules and the

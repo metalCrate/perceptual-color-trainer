@@ -105,3 +105,37 @@ Training keeps the registered 3-down/1-up staircase.
 * The page reports `page_hidden`, `page_visible`, `page_closing`,
   `window_blur` and `window_focus` to the event log (best effort).
 * Voided trials do not count toward the 150 training trials.
+
+## M3: secondary tasks (amendment A6)
+
+All three tasks run every day after discrimination, on one shared engine
+(`ctrainer/tasks/`, tables `task_blocks` and `task_trials` with the same
+commit-once and no-delete rules as 2IFC trials).
+
+| Task | What it measures | Measurement block (baseline, Day 14, Day 28) | Training block (other days) |
+| --- | --- | --- | --- |
+| Matching by adjustment | Colour reproduction error (dE00), split into L*, C*, hue; isolated vs coloured surround | 16 trials, half on a coloured surround | 12 trials, error shown after each |
+| Delayed estimation of hue | Colour working-memory precision (Zhang & Luck 2008) | 24 trials, set sizes 1 and 3, 1 s delay | 30 trials; set size 1-4 and delay 0.5-4 s adapt every 6 trials |
+| Speeded odd-one-out | Shortest display time to find a 5 dE00 odd patch among four (70.7% point) | 40 trials | 60 trials, duration carries over across days |
+
+Rules shared by all tasks:
+
+- No task colour lies within 10 dE00 of a holdout region, so the tasks cannot
+  train the holdouts. Exports blank task colours by default because the gaps
+  in the colours shown would outline the holdouts.
+- Measurement blocks are fixed (no adaptation within days for matching and
+  delayed; speeded restarts at 500 ms), so Day 14 and Day 28 compare like with like.
+- Training adapts from the whole log of valid training trials of that task,
+  rebuilt on every request, so closing the tab loses nothing.
+- Validity: timeout, focus lost, read-back of every drawn patch, and frame
+  timing within 20 ms for the timed phases (memory display, delay, flash).
+- A phase (baseline or checkpoint) is complete only when all discrimination
+  runs and all three task measurements are finished. Unfinished task
+  measurements carry over to the next day, like discrimination runs.
+- Interruptions void the pending task trial and do not count towards a
+  block; the trial is replaced.
+
+Simulated active time with rough trial lengths (2IFC 4 s, matching 20 s,
+memory 5 s, search 2 s): training about 19 min, baseline about 80 min in 6
+parts. Real timings will tell; parameters are in `protocol.json` under
+`tasks` and are proposed defaults pending the research lead's review.

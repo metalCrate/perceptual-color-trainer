@@ -33,6 +33,7 @@ from ctrainer.color import delta_e00, lab_to_srgb8
 from ctrainer.deviant import OutOfGamutError, solve_foil
 from ctrainer.protocol import Protocol
 from ctrainer.psi import PsiController
+from ctrainer import tasks as tasks_mod
 from ctrainer.staircase import Staircase
 from ctrainer.store import dumps, log_event
 
@@ -163,9 +164,16 @@ def _day_index(conn, today: date) -> int | None:
     return (today - date.fromisoformat(a["start_local_date"])).days + 1
 
 
-def _phase_done(conn, phase: str) -> bool:
+def _phase_done(conn, phase: str, protocol: Protocol | None = None) -> bool:
     n = conn.execute("SELECT COUNT(*) FROM plan_items WHERE phase = ? AND status != 'done'", (phase,)).fetchone()[0]
-    return n == 0
+    if n:
+        return False
+    protocol = protocol or Protocol.load()
+    for task in protocol.raw.get("tasks", {}).get("order", []):
+        if not conn.execute("SELECT 1 FROM task_blocks WHERE task = ? AND phase = ? AND role = 'measure'"
+                            " AND status = 'finished' LIMIT 1", (task, phase)).fetchone():
+            return False
+    return True
 
 
 def _phase_started(conn, phase: str) -> bool:
@@ -226,16 +234,17 @@ def today_state(conn, protocol: Protocol) -> dict:
 
 
 def _remaining(conn, session_id) -> dict:
-    n = conn.execute(
-        "SELECT COUNT(*) FROM blocks WHERE session_id = ? AND status = 'active'", (session_id,)
-    ).fetchone()[0]
-    total = conn.execute("SELECT COUNT(*) FROM blocks WHERE session_id = ?", (session_id,)).fetchone()[0]
+    n = total = 0
+    for table in ("blocks", "task_blocks"):
+        n += conn.execute(f"SELECT COUNT(*) FROM {table} WHERE session_id = ? AND status = 'active'", (session_id,)).fetchone()[0]
+        total += conn.execute(f"SELECT COUNT(*) FROM {table} WHERE session_id = ?", (session_id,)).fetchone()[0]
     return {"blocks_left": n, "blocks_total": total}
 
 
 # ------------------------------------------------------------------ sessions
 def start_session(conn, protocol: Protocol, *, mode: str = "registered",
-                  region_ids: list[str] | None = None, client_info: dict | None = None) -> str:
+                  region_ids: list[str] | None = None, client_info: dict | None = None,
+                  practice_task: str | None = None) -> str:
     today = _today()
     with _tx(conn):
         _close_stale(conn, today)
@@ -243,13 +252,19 @@ def start_session(conn, protocol: Protocol, *, mode: str = "registered",
         if active:
             raise EngineError(f"another session is active: {active['id']}")
         if mode == "practice":
-            ids = region_ids or ["P1"]
-            for r in ids:
-                if not protocol.region(r).practice:
-                    raise EngineError("practice sessions may only use practice regions")
             sid = _insert_session(conn, protocol, "practice", today, client_info)
-            for seq, r in enumerate(ids, 1):
-                _insert_block(conn, protocol, sid, seq, protocol.region(r), "measure", "practice", None)
+            if practice_task:
+                if practice_task not in tasks_mod.registry():
+                    raise EngineError(f"unknown task: {practice_task}")
+                _insert_task_block(conn, protocol, sid, 1, practice_task, "practice", "training", True,
+                                   int(protocol.raw["tasks"].get("practice_trials", 6)))
+            else:
+                ids = region_ids or ["P1"]
+                for r in ids:
+                    if not protocol.region(r).practice:
+                        raise EngineError("practice sessions may only use practice regions")
+                for seq, r in enumerate(ids, 1):
+                    _insert_block(conn, protocol, sid, seq, protocol.region(r), "measure", "practice", None)
         elif mode == "registered":
             sid = _start_registered(conn, protocol, today, client_info)
         else:
@@ -312,7 +327,34 @@ def _start_registered(conn, protocol, today, client_info) -> str:
         for seq, it in enumerate(items, 1):
             bid = _insert_block(conn, protocol, sid, seq, protocol.region(it["region_id"]), "measure", mode, it["id"])
             conn.execute("UPDATE plan_items SET status = 'running', block_id = ? WHERE id = ?", (bid, it["id"]))
+    _add_task_blocks(conn, protocol, sid, phase, mode)
     return sid
+
+
+def _insert_task_block(conn, protocol, sid, seq, task, phase, role, feedback, n) -> str:
+    bid = str(uuid.uuid4())
+    conn.execute(
+        "INSERT INTO task_blocks(id, session_id, seq, task, phase, role, feedback, n_trials, status)"
+        " VALUES (?,?,?,?,?,?,?,?, 'active')",
+        (bid, sid, seq, task, phase, role, int(bool(feedback)), n),
+    )
+    return bid
+
+
+def _add_task_blocks(conn, protocol, sid, phase, mode) -> None:
+    """Secondary tasks follow discrimination each day. A measurement block is
+    added until one has been completed for that phase."""
+    if "tasks" not in protocol.raw:
+        return
+    role = "training" if phase == "training" else "measure"
+    feedback = bool(protocol.raw["feedback"][mode])
+    reg = tasks_mod.registry()
+    for seq, task in enumerate(protocol.raw["tasks"]["order"], 1):
+        if role == "measure" and conn.execute(
+            "SELECT 1 FROM task_blocks WHERE task = ? AND phase = ? AND status = 'finished' LIMIT 1", (task, phase)
+        ).fetchone():
+            continue
+        _insert_task_block(conn, protocol, sid, seq, task, phase, role, feedback, reg[task].n_trials(protocol, role))
 
 
 def _log_missed_days(conn, today: date) -> None:
@@ -356,21 +398,23 @@ def _end_part(conn, sid, reason, at: str | None = None) -> None:
 
 def _void_pending(conn, sid, reason) -> None:
     """A trial that was handed out but never answered is closed as invalid, never re-shown."""
-    for t in conn.execute("SELECT id FROM trials WHERE session_id = ? AND status = 'pending'", (sid,)).fetchall():
-        conn.execute(
-            "UPDATE trials SET status = 'invalid', invalid_reason = ?, committed_at = ? WHERE id = ?",
-            (reason, utc_now(), t["id"]),
-        )
-        log_event(conn, "trial_voided", sid, trial_id=t["id"], reason=reason)
+    for table in ("trials", "task_trials"):
+        for t in conn.execute(f"SELECT id FROM {table} WHERE session_id = ? AND status = 'pending'", (sid,)).fetchall():
+            conn.execute(
+                f"UPDATE {table} SET status = 'invalid', invalid_reason = ?, committed_at = ? WHERE id = ?",
+                (reason, utc_now(), t["id"]),
+            )
+            log_event(conn, "trial_voided", sid, trial_id=t["id"], reason=reason)
 
 
 def _last_activity(conn, sid) -> datetime:
     part = _last_part(conn, sid)
     times = [part["started_at"]] if part else []
-    row = conn.execute(
-        "SELECT MAX(created_at), MAX(committed_at) FROM trials WHERE session_id = ?", (sid,)
-    ).fetchone()
-    times += [t for t in row if t]
+    for table in ("trials", "task_trials"):
+        row = conn.execute(
+            f"SELECT MAX(created_at), MAX(committed_at) FROM {table} WHERE session_id = ?", (sid,)
+        ).fetchone()
+        times += [t for t in row if t]
     return max(_parse(t) for t in times)
 
 
@@ -426,6 +470,7 @@ def _end_session_locked(conn, session_id, reason) -> None:
                 "UPDATE plan_items SET status = 'pending', block_id = NULL WHERE id = ? AND status = 'running'",
                 (b["plan_item_id"],),
             )
+    conn.execute("UPDATE task_blocks SET status = 'stopped' WHERE session_id = ? AND status = 'active'", (session_id,))
     log_event(conn, "session_ended_early", session_id, reason=reason)
 
 
@@ -531,7 +576,8 @@ def _part_elapsed(conn, sid) -> float:
 
 
 def _progress(conn, sid) -> dict:
-    n = conn.execute("SELECT COUNT(*) FROM trials WHERE session_id = ? AND status != 'pending'", (sid,)).fetchone()[0]
+    n = sum(conn.execute(f"SELECT COUNT(*) FROM {t} WHERE session_id = ? AND status != 'pending'", (sid,)).fetchone()[0]
+            for t in ("trials", "task_trials"))
     return {"trials_done": n, **_remaining(conn, sid)}
 
 
@@ -564,13 +610,19 @@ def _next_trial_locked(conn, protocol, sid) -> dict:
     _void_pending(conn, sid, "interrupted:reloaded")
 
     blocks = _active_blocks(conn, protocol, sid)
-    if not blocks:
+    task_block = None if blocks else conn.execute(
+        "SELECT * FROM task_blocks WHERE session_id = ? AND status = 'active' ORDER BY seq LIMIT 1", (sid,)
+    ).fetchone()
+    if not blocks and task_block is None:
         _complete_session(conn, sid)
         return {"type": "done", "reason": "completed", **_progress(conn, sid)}
 
     if _part_elapsed(conn, sid) > protocol.raw["session"]["max_active_seconds_per_part"]:
         _end_part(conn, sid, "time")
         return {"type": "pause", "reason": "time", "part": part["part"], **_progress(conn, sid)}
+
+    if task_block is not None:
+        return {**_next_task_trial(conn, protocol, session, task_block), **_progress(conn, sid)}
 
     n_session = conn.execute("SELECT COUNT(*) FROM trials WHERE session_id = ?", (sid,)).fetchone()[0] + 1
     rng = random.Random(f"{session['rng_seed']}:{n_session}")
@@ -665,6 +717,8 @@ def _outcome(trial, feedback: bool, block_done: bool, duplicate: bool) -> dict:
 def _submit_locked(conn, protocol, trial_id, report) -> dict:
     trial = conn.execute("SELECT * FROM trials WHERE id = ?", (trial_id,)).fetchone()
     if trial is None:
+        if conn.execute("SELECT 1 FROM task_trials WHERE id = ?", (trial_id,)).fetchone():
+            return _submit_task(conn, protocol, trial_id, report)
         raise EngineError(f"unknown trial: {trial_id}")
     block = conn.execute("SELECT * FROM blocks WHERE id = ?", (trial["block_id"],)).fetchone()
     if trial["status"] != "pending":
@@ -709,9 +763,7 @@ def _submit_locked(conn, protocol, trial_id, report) -> dict:
             for b in conn.execute("SELECT * FROM blocks WHERE session_id = ? AND status = 'active'", (sid,)).fetchall():
                 _finish_block(conn, protocol, b)
             block_done = True
-    if block_done and not conn.execute(
-        "SELECT 1 FROM blocks WHERE session_id = ? AND status = 'active' LIMIT 1", (sid,)
-    ).fetchone():
+    if block_done and not _any_active(conn, sid):
         _complete_session(conn, sid)
     trial = conn.execute("SELECT * FROM trials WHERE id = ?", (trial_id,)).fetchone()
     return _outcome(trial, bool(block["feedback"]), block_done, False)
@@ -724,3 +776,99 @@ def _finish_block(conn, protocol, block) -> None:
     if block["plan_item_id"]:
         conn.execute("UPDATE plan_items SET status = 'done' WHERE id = ?", (block["plan_item_id"],))
     log_event(conn, "block_finished", block["session_id"], block_id=block["id"])
+
+
+def _any_active(conn, sid) -> bool:
+    return any(conn.execute(f"SELECT 1 FROM {t} WHERE session_id = ? AND status = 'active' LIMIT 1", (sid,)).fetchone()
+               for t in ("blocks", "task_blocks"))
+
+
+# ------------------------------------------------------------ secondary tasks
+def _holdout_labs(conn, protocol) -> list:
+    return [protocol.region(r).lab for r, role in roles(conn).items() if role == "holdout"]
+
+
+def _task_history(conn, block) -> list[tuple[dict, dict]]:
+    if block["role"] == "measure" or block["phase"] == "practice":
+        rows = conn.execute(
+            "SELECT stimulus, score FROM task_trials WHERE block_id = ? AND status = 'valid' ORDER BY seq",
+            (block["id"],)).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT t.stimulus, t.score FROM task_trials t JOIN task_blocks b ON b.id = t.block_id"
+            " WHERE b.task = ? AND b.role = 'training' AND b.phase = 'training' AND t.status = 'valid'"
+            " ORDER BY t.committed_at, t.rowid", (block["task"],)).fetchall()
+    return [(json.loads(r["stimulus"]), json.loads(r["score"])) for r in rows]
+
+
+def _task_ctx(conn, protocol, session, block, seq) -> "tasks_mod.TaskContext":
+    return tasks_mod.TaskContext(
+        protocol=protocol, role=block["role"],
+        rng=random.Random(f"{session['rng_seed']}:{block['id']}:{seq}"),
+        holdout_labs=_holdout_labs(conn, protocol), history=_task_history(conn, block),
+        index=seq - 1, block_seed=f"{session['rng_seed']}:{block['id']}", n_trials=block["n_trials"],
+    )
+
+
+def _counted(conn, block_id) -> int:
+    return conn.execute(
+        "SELECT COUNT(*) FROM task_trials WHERE block_id = ? AND status != 'pending'"
+        " AND COALESCE(invalid_reason, '') NOT LIKE 'interrupted%'", (block_id,)).fetchone()[0]
+
+
+def _next_task_trial(conn, protocol, session, block) -> dict:
+    mod = tasks_mod.registry()[block["task"]]
+    seq = conn.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM task_trials WHERE block_id = ?", (block["id"],)).fetchone()[0]
+    ctx = _task_ctx(conn, protocol, session, block, _counted(conn, block["id"]) + 1)
+    stimulus, client = mod.make_trial(ctx)
+    controller = {"history_n": len(ctx.history)}
+    if block["task"] == "delayed" and block["role"] == "training":
+        controller.update(mod.training_level(protocol, ctx.history))
+    if block["task"] == "speeded":
+        controller["duration_ms"] = stimulus["duration_ms"]
+    tid = str(uuid.uuid4())
+    conn.execute(
+        "INSERT INTO task_trials(id, session_id, block_id, task, seq, created_at, stimulus, controller_before, status)"
+        " VALUES (?,?,?,?,?,?,?,?, 'pending')",
+        (tid, session["id"], block["id"], block["task"], seq, utc_now(), dumps(stimulus), dumps(controller)),
+    )
+    return {"type": "task_trial", "task": block["task"], "trial_id": tid,
+            "background_rgb": background_rgb(protocol), **client}
+
+
+def _submit_task(conn, protocol, trial_id, report) -> dict:
+    trial = conn.execute("SELECT * FROM task_trials WHERE id = ?", (trial_id,)).fetchone()
+    block = conn.execute("SELECT * FROM task_blocks WHERE id = ?", (trial["block_id"],)).fetchone()
+    if trial["status"] != "pending":
+        log_event(conn, "duplicate_response", trial["session_id"], trial_id=trial_id)
+        fb = json.loads(trial["score"] or "{}").get("_feedback") if block["feedback"] else None
+        return {"status": trial["status"], "feedback": fb, "block_done": block["status"] != "active", "duplicate": True}
+    session = _session(conn, trial["session_id"])
+    mod = tasks_mod.registry()[block["task"]]
+    ctx = _task_ctx(conn, protocol, session, block, trial["seq"])
+    reasons, score, feedback = mod.score(ctx, json.loads(trial["stimulus"]), report)
+    if session["status"] != "active":
+        reasons.append(f"session_{session['status']}")
+    if block["status"] != "active":
+        reasons.append("block_closed")
+    status = "invalid" if reasons else "valid"
+    stored = {**score, "_feedback": feedback} if status == "valid" else {}
+    client_report = {k: report.get(k) for k in ("durations_ms", "capture", "focus_lost", "frame_ms", "user_agent", "dpr")}
+    conn.execute(
+        "UPDATE task_trials SET status = ?, invalid_reason = ?, response = ?, score = ?, rt_ms = ?, client_report = ?,"
+        " committed_at = ? WHERE id = ? AND status = 'pending'",
+        (status, ",".join(reasons) or None, dumps(report.get("response")), dumps(stored), report.get("rt_ms"),
+         dumps(client_report), utc_now(), trial_id),
+    )
+    done = False
+    if _counted(conn, block["id"]) >= block["n_trials"]:
+        rows = conn.execute("SELECT stimulus, score FROM task_trials WHERE block_id = ? AND status = 'valid' ORDER BY seq",
+                            (block["id"],)).fetchall()
+        result = mod.summarize(protocol, block["role"], [(json.loads(r["stimulus"]), json.loads(r["score"])) for r in rows])
+        conn.execute("UPDATE task_blocks SET status = 'finished', result = ? WHERE id = ?", (dumps(result), block["id"]))
+        log_event(conn, "task_block_finished", session["id"], task=block["task"], block_id=block["id"])
+        done = True
+        if not _any_active(conn, session["id"]):
+            _complete_session(conn, session["id"])
+    show = bool(block["feedback"]) and status == "valid"
+    return {"status": status, "feedback": feedback if show else None, "block_done": done, "duplicate": False}

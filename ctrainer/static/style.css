@@ -31,3 +31,9 @@ body.running { cursor: none; }
 body.running.responding { cursor: default; }
 .buttons { display: flex; gap: 12px; flex-wrap: wrap; }
 button[hidden] { display: none; }
+#taskcanvas { display: block; image-rendering: pixelated; }
+#taskcanvas[hidden], #canvas[hidden], #taskcontrols[hidden] { display: none; }
+#taskcontrols { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; justify-content: center; max-width: 640px; }
+#taskcontrols label { display: flex; flex-direction: column; font-size: 0.9rem; }
+#taskcontrols input[type=range] { width: 160px; }
+select { font: inherit; padding: 6px; background: rgb(150, 150, 150); border: 1px solid var(--muted); border-radius: 4px; }
