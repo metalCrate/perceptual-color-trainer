@@ -7,16 +7,20 @@ assignment role. Researcher views live in the CLI (``python -m ctrainer``).
 from __future__ import annotations
 
 import os
+import sqlite3
 import threading
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException
+import tempfile
+import time
+
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from ctrainer import engine, store
+from ctrainer import engine, store, sync
 from ctrainer.protocol import Protocol
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -39,6 +43,12 @@ class ResponseReport(BaseModel):
     frame_ms: float | None = None
     user_agent: str | None = Field(default=None, max_length=400)
     dpr: float | None = None
+
+
+class SyncConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    folder: str | None = Field(default=None, max_length=1000)
+    device: str | None = Field(default=None, max_length=40)
 
 
 class ClientEvent(BaseModel):
@@ -66,6 +76,80 @@ def create_app(db_path: str | None = None, protocol_path: str | None = None, pra
             except engine.EngineError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    # ---- multi-device sync (see ctrainer/sync.py). Failures never block a session.
+    timers = {"in": 0.0, "out": 0.0}
+
+    def sync_in(force: bool) -> list[dict]:
+        if sync.sync_dir(conn) is None or (not force and time.monotonic() - timers["in"] < 20):
+            return []
+        timers["in"] = time.monotonic()
+        try:
+            return sync.import_folder(conn)
+        except (OSError, sync.SyncError) as exc:
+            store.set_meta(conn, "last_sync_error", f"{store.utc_now()} {exc}")
+            return [{"ok": False, "error": str(exc)}]
+
+    def sync_out(force: bool) -> None:
+        if sync.sync_dir(conn) is None or (not force and time.monotonic() - timers["out"] < 120):
+            return
+        timers["out"] = time.monotonic()
+        try:
+            sync.write_snapshot(conn)
+        except (OSError, sync.SyncError, sqlite3.Error) as exc:
+            store.set_meta(conn, "last_sync_error", f"{store.utc_now()} {exc}")
+
+    def sync_out_bg(force: bool) -> None:
+        with lock:
+            sync_out(force)
+
+    @app.get("/api/sync")
+    def sync_status():
+        with lock:
+            return {**sync.status(conn), "last_error": store.get_meta(conn, "last_sync_error")}
+
+    @app.post("/api/sync/config")
+    def sync_config(cfg: SyncConfig):
+        with lock:
+            try:
+                sync.configure(conn, folder=cfg.folder, label=cfg.device)
+            except sync.SyncError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            reports = sync_in(True)
+            sync_out(True)
+            return {**sync.status(conn), "reports": reports}
+
+    @app.post("/api/sync/now")
+    def sync_now():
+        with lock:
+            reports = sync_in(True)
+            sync_out(True)
+            return {**sync.status(conn), "reports": reports, "last_error": store.get_meta(conn, "last_sync_error")}
+
+    @app.get("/api/sync/download")
+    def sync_download(background: BackgroundTasks):
+        tmpdir = tempfile.mkdtemp()
+        with lock:
+            name = sync.own_filename(conn)
+            path = sync.write_snapshot_to(conn, Path(tmpdir) / name)
+            store.log_event(conn, "data_downloaded", None)
+        background.add_task(lambda: __import__("shutil").rmtree(tmpdir, ignore_errors=True))
+        return FileResponse(path, filename=name, media_type="application/octet-stream")
+
+    @app.post("/api/sync/upload")
+    async def sync_upload(request: Request):
+        body = await request.body()
+        if not body or len(body) > 500_000_000:
+            raise HTTPException(status_code=400, detail="empty or too large")
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "upload.ctsync"
+            p.write_bytes(body)
+            with lock:
+                report = sync.import_file(conn, p)
+                sync_out(True)
+        if not report.get("ok"):
+            raise HTTPException(status_code=409, detail=report.get("error"))
+        return report
+
     @app.get("/health")
     def health():
         return {"status": "ok"}
@@ -76,20 +160,30 @@ def create_app(db_path: str | None = None, protocol_path: str | None = None, pra
 
     @app.get("/api/today")
     def today():
+        with lock:
+            sync_in(False)
         return call(engine.today_state)
 
     @app.post("/api/session/start")
     def start(req: StartRequest):
         regions = [practice_region] if req.mode == "practice" and not req.task else None
+        if req.mode == "registered":
+            with lock:
+                sync_in(True)  # another device may have run today's session or newer staircases
         sid = call(engine.start_session, mode=req.mode, region_ids=regions, client_info=req.client_info,
                    practice_task=req.task)
+        if req.mode == "registered":
+            with lock:
+                sync_out(True)  # tell other devices a session is running today
         return {"session_id": sid, "background_rgb": engine.background_rgb(protocol)}
 
     @app.post("/api/session/{session_id}/pause")
     def pause(session_id: str):
         with lock:
             try:
-                return engine.pause_session(conn, session_id)
+                out = engine.pause_session(conn, session_id)
+                sync_out(True)
+                return out
             except engine.EngineError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -110,8 +204,10 @@ def create_app(db_path: str | None = None, protocol_path: str | None = None, pra
         return call(engine.session_summary, session_id)
 
     @app.post("/api/session/{session_id}/next")
-    def next_trial(session_id: str):
-        return call(engine.next_trial, session_id)
+    def next_trial(session_id: str, background: BackgroundTasks):
+        spec = call(engine.next_trial, session_id)
+        background.add_task(sync_out_bg, spec.get("type") in ("pause", "done"))
+        return spec
 
     @app.post("/api/trial/{trial_id}/response")
     def respond(trial_id: str, report: ResponseReport):
@@ -121,7 +217,9 @@ def create_app(db_path: str | None = None, protocol_path: str | None = None, pra
     def end(session_id: str):
         with lock:
             try:
-                return engine.end_session(conn, session_id)
+                out = engine.end_session(conn, session_id)
+                sync_out(True)
+                return out
             except engine.EngineError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
 

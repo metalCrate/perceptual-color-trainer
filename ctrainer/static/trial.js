@@ -393,9 +393,12 @@ async function refreshToday() {
     todayEl.textContent = {
       done_today: "Today's session is done. Come back tomorrow.",
       complete: "The experiment is complete.",
-      no_assignment: "The experiment is not set up yet. Practice is available.",
+      no_assignment: "The experiment is not set up on this device yet. If it runs on another computer, set up" +
+        " sync below. Practice is available.",
+      elsewhere: `Today's session is running on ${t.device}. Finish it there; one session per day.`,
     }[t.state] || t.state;
   }
+  if (t.device_note) todayEl.textContent += ` ${t.device_note}`;
 }
 
 practiceBtn.addEventListener("click", () => begin("practice"));
@@ -408,3 +411,64 @@ refreshToday();
   envEl.textContent = `Display: ${Math.round(1000 / f)} Hz, pixel ratio ${window.devicePixelRatio || 1}.` +
     " For a real session, use browser zoom 100% and turn off night-light or colour filters.";
 })();
+
+
+// ---- devices and sync
+const syncName = document.getElementById("syncname");
+const syncFolder = document.getElementById("syncfolder");
+const syncStatus = document.getElementById("syncstatus");
+
+function showSync(s) {
+  if (!s) return;
+  if (document.activeElement !== syncName) syncName.value = s.device || "";
+  if (document.activeElement !== syncFolder) syncFolder.value = s.folder || "";
+  const lines = [];
+  lines.push(s.folder ? (s.folder_ok ? "Sync folder reachable." : "Sync folder NOT reachable.") : "No sync folder set.");
+  for (const d of s.devices || []) {
+    lines.push(`${d.device}${d.this_device ? " (this device)" : ""}: ${d.sessions} session(s), last ${d.last_session_date || "-"}`);
+  }
+  for (const r of s.reports || []) if (!r.ok) lines.push(`Not merged: ${r.file || ""} ${r.error}`);
+  for (const f of s.flags || []) lines.push(`Flag: ${f}`);
+  if (s.last_error) lines.push(`Last problem: ${s.last_error}`);
+  if (s.last_import_at) lines.push(`Last merged: ${new Date(s.last_import_at).toLocaleString()}`);
+  syncStatus.textContent = lines.join("\n");
+}
+
+async function syncCall(path, payload) {
+  syncStatus.textContent = "Working...";
+  try {
+    const res = await fetch(path, payload === undefined ? { method: "POST" } : {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || res.statusText);
+    showSync(data);
+  } catch (err) {
+    syncStatus.textContent = `Error: ${err.message}`;
+  }
+  refreshToday();
+}
+
+document.getElementById("syncsave").onclick = () =>
+  syncCall("/api/sync/config", { folder: syncFolder.value, device: syncName.value });
+document.getElementById("syncnow").onclick = () => syncCall("/api/sync/now");
+document.getElementById("syncupload").onchange = async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  syncStatus.textContent = "Importing...";
+  try {
+    const res = await fetch("/api/sync/upload", { method: "POST", body: file,
+      headers: { "Content-Type": "application/octet-stream" } });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || res.statusText);
+    syncStatus.textContent = `Merged data from ${data.device}.`;
+    const s = await (await fetch("/api/sync")).json();
+    showSync(s);
+  } catch (err) {
+    syncStatus.textContent = `Import refused: ${err.message}`;
+  }
+  e.target.value = "";
+  refreshToday();
+};
+document.getElementById("syncpanel").addEventListener("toggle", async (e) => {
+  if (e.target.open) showSync(await (await fetch("/api/sync")).json());
+});

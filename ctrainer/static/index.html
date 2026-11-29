@@ -39,6 +39,25 @@
     <p class="note">Practice is never analysed. Discrimination practice uses a colour that is not part of the experiment.</p>
     <p id="message" role="status"></p>
     <p id="stats" class="note"></p>
+
+    <details id="syncpanel">
+      <summary>Devices and sync</summary>
+      <p class="note">To use more than one computer, choose a folder that your cloud service already syncs
+        (OneDrive, Dropbox, Google Drive) on each of them. Each computer writes its own file there and reads the
+        others' before every session. Run baseline and both checkpoints on the same computer.</p>
+      <label>This device's name <input id="syncname" type="text" maxlength="40"></label>
+      <label>Sync folder (full path) <input id="syncfolder" type="text" placeholder="C:\Users\you\OneDrive\ctrainer"></label>
+      <div class="buttons">
+        <button id="syncsave" type="button">Save</button>
+        <button id="syncnow" type="button">Sync now</button>
+      </div>
+      <p id="syncstatus" class="note" role="status"></p>
+      <p class="note">Without a shared folder: download this device's data file, then import it on the other device.</p>
+      <div class="buttons">
+        <a id="syncdownload" class="button" href="/api/sync/download" download>Download data file</a>
+        <label class="button">Import data file <input id="syncupload" type="file" accept=".ctsync" hidden></label>
+      </div>
+    </details>
   </section>
 
   <div id="respond" hidden>
