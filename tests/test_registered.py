@@ -8,6 +8,7 @@ import pytest
 from ctrainer import assignment, engine, store
 from ctrainer.protocol import Protocol
 from tests.test_engine_api import FORBIDDEN, browser_report
+from tests.sim_tasks import SECONDS, task_report
 
 P = Protocol.load()
 
@@ -51,6 +52,10 @@ def run(conn, clock, sid, rng, limit=5000, resume=True):
             engine.resume_session(conn, P, sid)
             continue
         assert not FORBIDDEN & set(spec)
+        if spec["type"] == "task_trial":
+            clock.advance(seconds=SECONDS[spec["task"]])
+            engine.submit_response(conn, P, spec["trial_id"], task_report(conn, spec, rng))
+            continue
         clock.advance(seconds=4)
         engine.submit_response(conn, P, spec["trial_id"], browser_report(spec, answer(conn, spec, rng)))
     raise AssertionError("did not finish")
@@ -127,7 +132,7 @@ def test_baseline_in_parts_then_training_then_checkpoints(env):
     # No part exceeded the cap by more than one trial.
     for p in conn.execute("SELECT * FROM session_parts WHERE session_id = ?", (sid,)):
         dur = (engine._parse(p["ended_at"]) - engine._parse(p["started_at"])).total_seconds()
-        assert dur <= P.raw["session"]["max_active_seconds_per_part"] + 10
+        assert dur <= P.raw["session"]["max_active_seconds_per_part"] + max(SECONDS.values()) + 5  # at most one trial over
     # Interleaving: never the same staircase twice in a row while others are open.
     with pytest.raises(engine.EngineError):
         engine.start_session(conn, P)  # one session per day

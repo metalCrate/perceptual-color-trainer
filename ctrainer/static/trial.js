@@ -259,8 +259,13 @@ async function loop(mode) {
           " You can also stop here and continue later today.");
       return;
     }
-    applyFrame(spec);
     setBackground(spec.background_rgb);
+    if (spec.type === "task_trial") {
+      await runTaskTrial(spec);
+      continue;
+    }
+    showDiscriminationCanvas();
+    applyFrame(spec);
     await runTrial(spec);
   }
 }
@@ -276,7 +281,9 @@ async function begin(kind) {
       await loop(currentMode);
       return;
     }
-    const start = await api("/api/session/start", { mode: kind, client_info: clientInfo() });
+    const payload = { mode: kind, client_info: clientInfo() };
+    if (kind === "practice" && practiceTask.value) payload.task = practiceTask.value;
+    const start = await api("/api/session/start", payload);
     sessionId = start.session_id;
     currentMode = kind;
     setBackground(start.background_rgb);
@@ -290,6 +297,7 @@ let currentMode = null;
 
 function finish(text) {
   body.classList.remove("running", "responding");
+  if (typeof showDiscriminationCanvas === "function") showDiscriminationCanvas();
   respondEl.hidden = true;
   clearCanvas();
   promptEl.textContent = "";
@@ -300,9 +308,11 @@ function finish(text) {
 function disableButtons(v) {
   startBtn.disabled = v;
   practiceBtn.disabled = v;
+  practiceTask.disabled = v;
 }
 
 const practiceBtn = document.getElementById("practice");
+const practiceTask = document.getElementById("practicetask");
 const todayEl = document.getElementById("today");
 
 // What can be done today. The server never says which colours or roles.

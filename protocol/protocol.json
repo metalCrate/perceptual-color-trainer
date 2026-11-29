@@ -1,6 +1,6 @@
 {
   "protocol_id": "color-pl-n1",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "status": "DRAFT: charter values plus research-lead decisions of 2026-11-29 (see amendments).",
   "color": {
     "space": "CIELAB",
@@ -304,6 +304,11 @@
       "id": "A5",
       "date": "2026-11-29",
       "text": "Baseline and checkpoint thresholds measured with Psi (Kontsevich & Tyler 1999), 40 valid non-anchor trials per run, reporting the 79.4%-correct level for comparability with the registered staircase. Chosen after simulation (docs/psi-vs-staircase.md); no participant data existed. The 3-down/1-up staircase remains the training controller."
+    },
+    {
+      "id": "A6",
+      "date": "2026-11-29",
+      "text": "Secondary task suite added at the research lead's request (all tasks daily, target 25-30 min): colour matching by adjustment (isolated and coloured surround), delayed estimation of hue (Zhang & Luck 2008) and speeded odd-one-out with an adaptive display duration. Each runs a fixed measurement block at baseline, Day 14 and Day 28, and a training block on other days. Colours within holdout_exclusion_de00 of any holdout region are excluded so the tasks cannot train the holdouts. Parameters are proposed defaults pending review. Category labels may follow; crossmodal cueing was dropped."
     }
   ],
   "measurement": {
@@ -319,5 +324,126 @@
     "prior": "flat on the log grids",
     "estimate": "posterior mean of log(level at p=0.794), with 95% interval",
     "applies_to": "baseline, checkpoints and practice; training keeps the 3-down/1-up staircase"
+  },
+  "tasks": {
+    "order": [
+      "matching",
+      "delayed",
+      "speeded"
+    ],
+    "note": "PROPOSED defaults (2026-11-29), pending research-lead review. Secondary tasks use plain 8-bit sRGB colours (achieved Lab computed from the exact RGB). All colours within holdout_exclusion_de00 of a holdout region are excluded server-side.",
+    "holdout_exclusion_de00": 10.0,
+    "pool": {
+      "lstar": [
+        45,
+        55,
+        65,
+        75
+      ],
+      "cstar": [
+        10,
+        20,
+        30
+      ],
+      "hue_step_deg": 15
+    },
+    "matching": {
+      "timeout_ms": 60000,
+      "feedback_ms": 1500,
+      "patch_px": 128,
+      "surround_px": 256,
+      "surrounds_lch": [
+        [
+          50,
+          20,
+          0
+        ],
+        [
+          50,
+          20,
+          90
+        ],
+        [
+          50,
+          20,
+          180
+        ],
+        [
+          50,
+          20,
+          270
+        ]
+      ],
+      "measure": {
+        "trials": 16
+      },
+      "training": {
+        "trials": 12
+      },
+      "start_lch": {
+        "lstar": 60,
+        "cstar": 15,
+        "hue": "random"
+      }
+    },
+    "delayed": {
+      "timeout_ms": 10000,
+      "feedback_ms": 800,
+      "wheel_lch": [
+        78,
+        22
+      ],
+      "min_hue_separation_deg": 30,
+      "patch_px": 72,
+      "target_ms": 500,
+      "measure": {
+        "trials": 24,
+        "set_sizes": [
+          1,
+          3
+        ],
+        "delay_ms": 1000
+      },
+      "training": {
+        "trials": 30,
+        "start_set_size": 1,
+        "start_delay_ms": 1000,
+        "set_size_range": [
+          1,
+          4
+        ],
+        "delay_steps_ms": [
+          500,
+          1000,
+          2000,
+          4000
+        ],
+        "window": 6,
+        "good_error_deg": 20,
+        "bad_error_deg": 40,
+        "rule": "every 6 valid trials, alternately adapt set size then delay: mean |error| < 20 deg -> harder, > 40 deg -> easier"
+      }
+    },
+    "speeded": {
+      "timeout_ms": 2500,
+      "feedback_ms": 500,
+      "patch_px": 96,
+      "odd_de00": 5.0,
+      "mask_ms": 150,
+      "duration": {
+        "start_ms": 500,
+        "min_ms": 50,
+        "max_ms": 1000,
+        "down": 0.85,
+        "up": 1.1765,
+        "rule": "2-down/1-up on duration (70.7% correct, 4AFC)"
+      },
+      "measure": {
+        "trials": 40
+      },
+      "training": {
+        "trials": 60
+      }
+    }
   }
 }

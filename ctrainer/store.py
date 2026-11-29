@@ -18,7 +18,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -166,6 +166,46 @@ CREATE TABLE IF NOT EXISTS missed_days (
     day_index INTEGER NOT NULL,
     logged_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS task_blocks (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    seq INTEGER NOT NULL,
+    task TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('measure', 'training')),
+    feedback INTEGER NOT NULL CHECK (feedback IN (0, 1)),
+    n_trials INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('active', 'finished', 'stopped')),
+    result TEXT,
+    UNIQUE (session_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS task_trials (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    block_id TEXT NOT NULL REFERENCES task_blocks(id),
+    task TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    stimulus TEXT NOT NULL,
+    controller_before TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'valid', 'invalid')),
+    invalid_reason TEXT,
+    response TEXT,
+    score TEXT,
+    rt_ms REAL,
+    client_report TEXT,
+    committed_at TEXT,
+    UNIQUE (block_id, seq)
+);
+
+CREATE TRIGGER IF NOT EXISTS task_trials_no_delete BEFORE DELETE ON task_trials
+BEGIN SELECT RAISE(ABORT, 'trials are append-only'); END;
+
+CREATE TRIGGER IF NOT EXISTS task_trials_commit_once BEFORE UPDATE ON task_trials
+WHEN OLD.status != 'pending' OR NEW.stimulus IS NOT OLD.stimulus
+BEGIN SELECT RAISE(ABORT, 'committed trials are immutable'); END;
 
 CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
 BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;

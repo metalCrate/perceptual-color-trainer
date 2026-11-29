@@ -9,12 +9,16 @@
 <body>
   <main id="stage">
     <canvas id="canvas" width="256" height="256" aria-label="stimulus"></canvas>
+    <canvas id="taskcanvas" width="256" height="256" aria-label="task stimulus" hidden></canvas>
+    <div id="taskcontrols" hidden></div>
     <p id="prompt" aria-live="polite"></p>
   </main>
 
   <section id="panel">
-    <h1>Colour discrimination</h1>
-    <p>You will see a <strong>reference</strong> patch, then two patches one after the other (interval 1 and interval 2).
+    <h1>Colour training</h1>
+    <p>Each day starts with colour discrimination, followed by three short tasks: colour matching,
+      colour memory and quick search. Each task explains itself when it starts.</p>
+    <p>Discrimination: you will see a <strong>reference</strong> patch, then two patches one after the other (interval 1 and interval 2).
       One of the two differs slightly from the reference. Press <kbd>1</kbd> or <kbd>2</kbd> to say which one differed.
       If you are unsure, guess.</p>
     <p>Keep your eyes on the centre. Do not switch windows during a trial. Press <kbd>Esc</kbd> to pause.
@@ -23,9 +27,15 @@
     <p id="env"></p>
     <div class="buttons">
       <button id="start" type="button" hidden>Start today's session</button>
+      <select id="practicetask" aria-label="practice task">
+        <option value="">Discrimination</option>
+        <option value="matching">Matching</option>
+        <option value="delayed">Colour memory</option>
+        <option value="speeded">Quick search</option>
+      </select>
       <button id="practice" type="button">Practice</button>
     </div>
-    <p class="note">Practice uses a colour that is not part of the experiment and is never analysed.</p>
+    <p class="note">Practice is never analysed. Discrimination practice uses a colour that is not part of the experiment.</p>
     <p id="message" role="status"></p>
   </section>
 
@@ -34,5 +44,6 @@
     <button id="r2" type="button">2</button>
   </div>
   <script src="/static/trial.js"></script>
+  <script src="/static/tasks.js"></script>
 </body>
 </html>
