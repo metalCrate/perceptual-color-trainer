@@ -19,7 +19,8 @@ RMSE 0.20 means a typical run is about 20% off. Psi assumes lapse 0.02.
   typical observers and by 20 to 30% for shallow slopes or 5% lapses. 6 to 19%
   of runs return no number (fewer than 6 reversals by 40 trials, or censoring
   at the 0.5 dE00 floor when the threshold is near 0.8).
-* Psi with 40 trials (about the staircase's 37) is within about 5% of the
+* Psi with 40 trials (about the staircase's 37) is within about 5% (7% for
+  the shallow slope) of the
   true value, has 25 to 50% lower RMSE, always returns a number, and its 95%
   interval covers the truth in 92 to 99% of runs. Its weakest case is a
   shallow slope (beta 1.5), where it is still better than the staircase.
