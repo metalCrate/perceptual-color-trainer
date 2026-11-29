@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+  <div id="progress" aria-hidden="true"><div id="progressfill"></div></div>
   <main id="stage">
     <canvas id="canvas" width="256" height="256" aria-label="stimulus"></canvas>
     <canvas id="taskcanvas" width="256" height="256" aria-label="task stimulus" hidden></canvas>
@@ -19,7 +20,7 @@
     <p>Each day starts with colour discrimination, followed by three short tasks: colour matching,
       colour memory and quick search. Each task explains itself when it starts.</p>
     <p>Discrimination: you will see a <strong>reference</strong> patch, then two patches one after the other (interval 1 and interval 2).
-      One of the two differs slightly from the reference. Press <kbd>1</kbd> or <kbd>2</kbd> to say which one differed.
+      One of the two differs slightly from the reference. Press <kbd>1</kbd> or <kbd>&larr;</kbd> for the first, <kbd>2</kbd> or <kbd>&rarr;</kbd> for the second.
       If you are unsure, guess.</p>
     <p>Keep your eyes on the centre. Do not switch windows during a trial. Press <kbd>Esc</kbd> to pause.
       Long sessions are split into parts of up to 15 minutes with a break between them.</p>
@@ -37,6 +38,7 @@
     </div>
     <p class="note">Practice is never analysed. Discrimination practice uses a colour that is not part of the experiment.</p>
     <p id="message" role="status"></p>
+    <p id="stats" class="note"></p>
   </section>
 
   <div id="respond" hidden>

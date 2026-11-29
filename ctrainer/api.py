@@ -105,6 +105,10 @@ def create_app(db_path: str | None = None, protocol_path: str | None = None, pra
     def resume(session_id: str):
         return call(engine.resume_session, session_id)
 
+    @app.get("/api/session/{session_id}/summary")
+    def summary(session_id: str):
+        return call(engine.session_summary, session_id)
+
     @app.post("/api/session/{session_id}/next")
     def next_trial(session_id: str):
         return call(engine.next_trial, session_id)
