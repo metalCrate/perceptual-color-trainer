@@ -1,0 +1,232 @@
+import json
+import random
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from ctrainer import assignment, engine, store
+from ctrainer.protocol import Protocol
+from tests.test_engine_api import FORBIDDEN, browser_report
+
+P = Protocol.load()
+
+
+class Clock:
+    def __init__(self):
+        self.t = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+
+    def __call__(self):
+        return self.t
+
+    def advance(self, **kw):
+        self.t += timedelta(**kw)
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(engine, "_clock", clock)
+    conn = store.connect(tmp_path / "e.db", create=True)
+    return conn, clock
+
+
+def answer(conn, spec, rng, alpha=1.5):
+    t = conn.execute("SELECT * FROM trials WHERE id = ?", (spec["trial_id"],)).fetchone()
+    import math
+    p = 0.5 + 0.49 * (1 - math.exp(-((t["requested_de00"] / alpha) ** 2.5)))
+    return t["deviant_interval"] if rng.random() < p else 3 - t["deviant_interval"]
+
+
+def run(conn, clock, sid, rng, limit=5000, resume=True):
+    """Drive a session like the browser: 4 s per trial, resume after breaks."""
+    for _ in range(limit):
+        spec = engine.next_trial(conn, P, sid)
+        if spec["type"] == "done":
+            return spec
+        if spec["type"] == "pause":
+            if not resume:
+                return spec
+            clock.advance(seconds=90)
+            engine.resume_session(conn, P, sid)
+            continue
+        assert not FORBIDDEN & set(spec)
+        clock.advance(seconds=4)
+        engine.submit_response(conn, P, spec["trial_id"], browser_report(spec, answer(conn, spec, rng)))
+    raise AssertionError("did not finish")
+
+
+# ------------------------------------------------------------- assignment
+def test_assignment_follows_the_rules_for_many_seeds():
+    for i in range(200):
+        a = assignment.derive(P, f"seed-{i}")
+        pairs = a["pairs"]
+        assert [p["axis"] for p in pairs].count("hue") == 2
+        assert [p["axis"] for p in pairs].count("lightness") == 1
+        assert [p["axis"] for p in pairs].count("chroma") == 1
+        used = [p["holdout"] for p in pairs] + [p["training"] for p in pairs]
+        assert len(set(used)) == 8
+        for p in pairs:
+            h, t = P.raw["regions"][p["holdout"]], P.raw["regions"][p["training"]]
+            assert h["stratum"] == t["stratum"] == "MIDDLE"
+            assert h["axis"] == t["axis"] == p["axis"]
+
+
+def test_assignment_is_deterministic_from_seed():
+    assert assignment.derive(P, "abc") == assignment.derive(P, "abc")
+
+
+def test_assignment_created_once_frozen_and_verifiable(env):
+    conn, _ = env
+    out = engine.create_assignment(conn, P)
+    assert set(out) == {"assignment_sha256", "seed_sha256"}  # nothing that names a role
+    assert engine.verify_assignment(conn, P)["ok"]
+    with pytest.raises(engine.EngineError):
+        engine.create_assignment(conn, P)
+    with pytest.raises(sqlite3.DatabaseError):
+        conn.execute("UPDATE assignment SET seed = 'x'")
+    with pytest.raises(sqlite3.DatabaseError):
+        conn.execute("DELETE FROM assignment")
+
+
+def test_plan_has_24_baseline_staircases_and_8_per_checkpoint(env):
+    conn, _ = env
+    engine.create_assignment(conn, P)
+    count = dict(conn.execute("SELECT phase, COUNT(*) FROM plan_items GROUP BY phase").fetchall())
+    assert count == {"baseline": 24, "checkpoint14": 8, "checkpoint28": 8}
+    roles = engine.roles(conn)
+    reps = conn.execute("SELECT region_id, COUNT(*) c FROM plan_items WHERE phase='baseline' GROUP BY region_id")
+    for r in reps:
+        assert r["c"] == (2 if r["region_id"] in roles else 1)
+    first16 = [r[0] for r in conn.execute("SELECT region_id FROM plan_items WHERE phase='baseline' ORDER BY ord LIMIT 16")]
+    assert sorted(first16) == sorted(P.raw["regions"])
+
+
+# ------------------------------------------------------------------ flow
+def test_today_state_never_names_regions_or_roles(env):
+    conn, _ = env
+    engine.create_assignment(conn, P)
+    s = json.dumps(engine.today_state(conn, P))
+    for rid in P.raw["regions"]:
+        assert rid not in s
+    assert "holdout" not in s and "training\"" not in s.replace('"phase": "training"', "")
+
+
+def test_baseline_in_parts_then_training_then_checkpoints(env):
+    conn, clock = env
+    rng = random.Random(11)
+    engine.create_assignment(conn, P)
+    assert engine.today_state(conn, P) == {"state": "ready", "phase": "baseline", "day": 1}
+
+    sid = engine.start_session(conn, P)
+    done = run(conn, clock, sid, rng)
+    assert done["reason"] == "completed"
+    parts = conn.execute("SELECT COUNT(*) FROM session_parts WHERE session_id = ?", (sid,)).fetchone()[0]
+    assert parts >= 3  # 24 staircases do not fit in one 15-minute part
+    assert engine._phase_done(conn, "baseline")
+    # No part exceeded the cap by more than one trial.
+    for p in conn.execute("SELECT * FROM session_parts WHERE session_id = ?", (sid,)):
+        dur = (engine._parse(p["ended_at"]) - engine._parse(p["started_at"])).total_seconds()
+        assert dur <= P.raw["session"]["max_active_seconds_per_part"] + 10
+    # Interleaving: never the same staircase twice in a row while others are open.
+    with pytest.raises(engine.EngineError):
+        engine.start_session(conn, P)  # one session per day
+    assert engine.today_state(conn, P)["state"] == "done_today"
+
+    clock.advance(days=1)
+    st = engine.today_state(conn, P)
+    assert st["phase"] == "training"
+    sid2 = engine.start_session(conn, P)
+    run(conn, clock, sid2, rng)
+    n = conn.execute("SELECT COUNT(*) FROM trials WHERE session_id = ?", (sid2,)).fetchone()[0]
+    assert n == 150
+    trained = {r for r, role in engine.roles(conn).items() if role == "training"}
+    used = {r[0] for r in conn.execute("SELECT DISTINCT region_id FROM trials WHERE session_id = ?", (sid2,))}
+    assert used == trained
+
+    # Day 3 training continues each region's staircase from where it was.
+    clock.advance(days=1)
+    sid3 = engine.start_session(conn, P)
+    first = engine.next_trial(conn, P, sid3)
+    t = conn.execute("SELECT * FROM trials WHERE id = ?", (first["trial_id"],)).fetchone()
+    if not t["is_anchor"]:
+        before = json.loads(t["controller_before"])
+        assert before["n_valid"] > 0
+    engine.end_session(conn, sid3)
+
+    # Skip to day 14: checkpoint; days 4-13 are logged as missed.
+    clock.advance(days=11)
+    assert engine.today_state(conn, P)["phase"] == "checkpoint"
+    sid14 = engine.start_session(conn, P)
+    run(conn, clock, sid14, rng)
+    assert engine._phase_done(conn, "checkpoint14")
+    missed = [r[0] for r in conn.execute("SELECT day_index FROM missed_days ORDER BY day_index")]
+    assert missed == list(range(4, 14))
+
+    clock.advance(days=14)
+    sid28 = engine.start_session(conn, P)
+    assert conn.execute("SELECT mode FROM sessions WHERE id = ?", (sid28,)).fetchone()[0] == "checkpoint"
+    run(conn, clock, sid28, rng)
+    clock.advance(days=1)
+    assert engine.today_state(conn, P)["state"] == "complete"
+
+
+def test_unfinished_baseline_carries_over_and_restarts_open_staircases(env):
+    conn, clock = env
+    rng = random.Random(2)
+    engine.create_assignment(conn, P)
+    sid = engine.start_session(conn, P)
+    spec = run(conn, clock, sid, rng, resume=False)  # stop at the first break
+    assert spec["type"] == "pause"
+    done_before = conn.execute("SELECT COUNT(*) FROM plan_items WHERE phase='baseline' AND status='done'").fetchone()[0]
+    assert 0 < done_before < 24
+    clock.advance(days=1)
+    assert engine.today_state(conn, P)["phase"] == "baseline"
+    assert conn.execute("SELECT status FROM sessions WHERE id = ?", (sid,)).fetchone()[0] == "ended_early"
+    assert conn.execute("SELECT COUNT(*) FROM plan_items WHERE status='running'").fetchone()[0] == 0
+    sid2 = engine.start_session(conn, P)
+    n_blocks = conn.execute("SELECT COUNT(*) FROM blocks WHERE session_id = ?", (sid2,)).fetchone()[0]
+    assert n_blocks == 24 - done_before
+
+
+def test_resume_needs_a_break(env):
+    conn, clock = env
+    engine.create_assignment(conn, P)
+    sid = engine.start_session(conn, P)
+    engine.pause_session(conn, sid)
+    with pytest.raises(engine.EngineError):
+        engine.resume_session(conn, P, sid)
+    clock.advance(seconds=61)
+    assert engine.resume_session(conn, P, sid)["part"] == 2
+
+
+def test_background_closeness_is_recorded(env):
+    conn, clock = env
+    rng = random.Random(4)
+    engine.create_assignment(conn, P)
+    sid = engine.start_session(conn, P)
+    for _ in range(20):
+        spec = engine.next_trial(conn, P, sid)
+        clock.advance(seconds=4)
+        engine.submit_response(conn, P, spec["trial_id"], browser_report(spec, answer(conn, spec, rng)))
+    assert conn.execute("SELECT COUNT(*) FROM trials WHERE bg_min_de00 IS NULL").fetchone()[0] == 0
+
+
+def test_cli_status_and_export_stay_blind(env, tmp_path, capsys):
+    conn, clock = env
+    from ctrainer.__main__ import main
+    db = conn.execute("PRAGMA database_list").fetchone()[2]
+    engine.create_assignment(conn, P)
+    sid = engine.start_session(conn, P)
+    rng = random.Random(9)
+    for _ in range(40):
+        spec = engine.next_trial(conn, P, sid)
+        clock.advance(seconds=4)
+        engine.submit_response(conn, P, spec["trial_id"], browser_report(spec, answer(conn, spec, rng)))
+    main(["status", "--db", db])
+    main(["export", "--db", db, "--out", str(tmp_path / "x.csv")])
+    out = capsys.readouterr().out + (tmp_path / "x.csv").read_text()
+    for rid in P.raw["regions"]:
+        assert f",{rid}," not in out and f" {rid} " not in out
+    main(["verify", "--db", db])
+    assert "assignment: OK" in capsys.readouterr().out

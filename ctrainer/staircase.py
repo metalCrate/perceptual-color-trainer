@@ -1,6 +1,6 @@
 """Registered 3-down/1-up staircase.
 
-Parameters come from the protocol file (see protocol/protocol_v1.json). The
+Parameters come from the protocol file (see protocol/protocol.json). The
 controller is a pure value: its state is rebuilt by replaying the valid,
 non-anchor responses of its block in order, so a crash, a duplicate submit or
 a second browser tab can never leave it in a state that the trial log does not

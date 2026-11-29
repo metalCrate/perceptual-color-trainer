@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ctrainer.staircase import StaircaseParams
 
-DEFAULT_PATH = Path(__file__).resolve().parent.parent / "protocol" / "protocol_v1.json"
+DEFAULT_PATH = Path(__file__).resolve().parent.parent / "protocol" / "protocol.json"
 
 
 def lch_to_lab(l: float, c: float, h: float) -> tuple[float, float, float]:

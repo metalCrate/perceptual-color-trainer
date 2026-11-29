@@ -18,7 +18,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -110,6 +110,63 @@ WHEN NEW.requested_de00 IS NOT OLD.requested_de00
   OR NEW.is_anchor IS NOT OLD.is_anchor
 BEGIN SELECT RAISE(ABORT, 'stimulus fields are fixed at generation'); END;
 
+CREATE TABLE IF NOT EXISTS assignment (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    created_at TEXT NOT NULL,
+    algorithm TEXT NOT NULL,
+    seed TEXT NOT NULL,
+    seed_sha256 TEXT NOT NULL,
+    assignment_json TEXT NOT NULL,
+    assignment_sha256 TEXT NOT NULL,
+    plan_seed TEXT NOT NULL,
+    protocol_sha256 TEXT NOT NULL,
+    start_local_date TEXT
+);
+
+CREATE TRIGGER IF NOT EXISTS assignment_no_delete BEFORE DELETE ON assignment
+BEGIN SELECT RAISE(ABORT, 'the assignment is frozen'); END;
+
+CREATE TRIGGER IF NOT EXISTS assignment_frozen BEFORE UPDATE ON assignment
+WHEN NEW.seed IS NOT OLD.seed OR NEW.assignment_json IS NOT OLD.assignment_json
+  OR NEW.assignment_sha256 IS NOT OLD.assignment_sha256 OR NEW.plan_seed IS NOT OLD.plan_seed
+  OR NEW.algorithm IS NOT OLD.algorithm OR NEW.created_at IS NOT OLD.created_at
+  OR (OLD.start_local_date IS NOT NULL AND NEW.start_local_date IS NOT OLD.start_local_date)
+BEGIN SELECT RAISE(ABORT, 'the assignment is frozen'); END;
+
+CREATE TABLE IF NOT EXISTS plan_items (
+    id TEXT PRIMARY KEY,
+    phase TEXT NOT NULL CHECK (phase IN ('baseline', 'checkpoint14', 'checkpoint28')),
+    ord INTEGER NOT NULL,
+    region_id TEXT NOT NULL,
+    rep INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'running', 'done')),
+    block_id TEXT,
+    UNIQUE (phase, ord)
+);
+
+CREATE TRIGGER IF NOT EXISTS plan_no_delete BEFORE DELETE ON plan_items
+BEGIN SELECT RAISE(ABORT, 'the plan is append-only'); END;
+
+CREATE TRIGGER IF NOT EXISTS plan_fixed BEFORE UPDATE ON plan_items
+WHEN NEW.phase IS NOT OLD.phase OR NEW.ord IS NOT OLD.ord OR NEW.region_id IS NOT OLD.region_id
+  OR NEW.rep IS NOT OLD.rep OR OLD.status = 'done'
+BEGIN SELECT RAISE(ABORT, 'plan items are fixed'); END;
+
+CREATE TABLE IF NOT EXISTS session_parts (
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    part INTEGER NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    end_reason TEXT,
+    PRIMARY KEY (session_id, part)
+);
+
+CREATE TABLE IF NOT EXISTS missed_days (
+    local_date TEXT PRIMARY KEY,
+    day_index INTEGER NOT NULL,
+    logged_at TEXT NOT NULL
+);
+
 CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
 BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
 
@@ -133,10 +190,27 @@ def connect(path: str | Path, *, create: bool = False) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=5000")
     conn.executescript(_SCHEMA)
-    conn.execute(
-        "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
-    )
+    _migrate(conn)
     return conn
+
+
+_ADDED_COLUMNS = {
+    "blocks": [("plan_item_id", "TEXT"), ("role", "TEXT NOT NULL DEFAULT 'measure'")],
+    "trials": [("bg_min_de00", "REAL")],
+}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Add columns introduced after schema v1. Never drops or rewrites data."""
+    for table, cols in _ADDED_COLUMNS.items():
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for name, decl in cols:
+            if name not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES ('schema_version', ?)"
+        " ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(SCHEMA_VERSION),)
+    )
 
 
 def log_event(conn: sqlite3.Connection, kind: str, session_id: str | None = None, **payload) -> None:

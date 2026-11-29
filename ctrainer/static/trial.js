@@ -208,36 +208,70 @@ async function runTrial(spec) {
   await sleep(T.inter_trial);
 }
 
-async function runSession() {
-  startBtn.disabled = true;
+function applyFrame(spec) {
+  const px = spec.frame_px || 0;
+  const c = spec.frame_rgb || [0, 0, 0];
+  canvas.style.outline = px ? `${px}px solid rgb(${c[0]}, ${c[1]}, ${c[2]})` : "none";
+}
+
+function clientInfo() {
+  return { user_agent: navigator.userAgent.slice(0, 400), dpr: window.devicePixelRatio || 1,
+    screen: [screen.width, screen.height], frame_ms: frameMs };
+}
+
+// Drive one session until it is done, paused, or stopped.
+async function loop(mode) {
+  body.classList.add("running");
+  for (;;) {
+    if (stopRequested) {
+      stopRequested = false;
+      if (mode === "practice") {
+        await api(`/api/session/${sessionId}/end`, {});
+        finish("Practice stopped.");
+      } else {
+        await api(`/api/session/${sessionId}/pause`, {});
+        finish("Paused. You can continue later today with the same button.");
+      }
+      return;
+    }
+    const spec = await api(`/api/session/${sessionId}/next`, {});
+    if (spec.type === "done") {
+      finish(spec.reason === "completed" ? "Session complete. Thank you." : `Session ended (${spec.reason}).`);
+      return;
+    }
+    if (spec.type === "pause") {
+      finish(`Part ${spec.part} finished. Take a break of at least a minute, then press Continue.` +
+        " You can also stop here and continue later today.");
+      return;
+    }
+    applyFrame(spec);
+    setBackground(spec.background_rgb);
+    await runTrial(spec);
+  }
+}
+
+async function begin(kind) {
+  disableButtons(true);
   messageEl.textContent = "";
   stopRequested = false;
   try {
     frameMs = await measureFrame();
-    const start = await api("/api/practice/start", {
-      client_info: { user_agent: navigator.userAgent.slice(0, 400), dpr: window.devicePixelRatio || 1,
-        screen: [screen.width, screen.height], frame_ms: frameMs },
-    });
-    sessionId = start.session_id;
-    setBackground(start.background_rgb);
-    body.classList.add("running");
-    for (;;) {
-      if (stopRequested) {
-        await api(`/api/session/${sessionId}/end`, {});
-        finish("Stopped. You can close this page.");
-        return;
-      }
-      const spec = await api(`/api/session/${sessionId}/next`, {});
-      if (spec.type === "done") {
-        finish(spec.reason === "completed" ? "Done. Thank you." : `Session ended (${spec.reason}).`);
-        return;
-      }
-      await runTrial(spec);
+    if (kind === "resume") {
+      await api(`/api/session/${sessionId}/resume`, {});
+      await loop(currentMode);
+      return;
     }
+    const start = await api("/api/session/start", { mode: kind, client_info: clientInfo() });
+    sessionId = start.session_id;
+    currentMode = kind;
+    setBackground(start.background_rgb);
+    await loop(kind);
   } catch (err) {
     finish(`Error: ${err.message}`);
   }
 }
+
+let currentMode = null;
 
 function finish(text) {
   body.classList.remove("running", "responding");
@@ -245,11 +279,59 @@ function finish(text) {
   clearCanvas();
   promptEl.textContent = "";
   messageEl.textContent = text;
-  startBtn.disabled = false;
+  refreshToday();
 }
 
+function disableButtons(v) {
+  startBtn.disabled = v;
+  practiceBtn.disabled = v;
+}
+
+const practiceBtn = document.getElementById("practice");
+const todayEl = document.getElementById("today");
+
+// What can be done today. The server never says which colours or roles.
+async function refreshToday() {
+  let t;
+  try {
+    t = await (await fetch("/api/today")).json();
+  } catch (err) {
+    todayEl.textContent = "Server not reachable.";
+    return;
+  }
+  disableButtons(false);
+  startBtn.hidden = false;
+  startBtn.onclick = () => begin("registered");
+  if (t.state === "ready") {
+    const label = { baseline: "baseline measurement", training: "training", checkpoint: "checkpoint measurement" }[t.phase];
+    todayEl.textContent = `Day ${t.day}: today's session is ${label}.`;
+    startBtn.textContent = "Start today's session";
+  } else if (t.state === "paused" || t.state === "running") {
+    sessionId = t.session_id;
+    currentMode = t.mode === "practice" ? "practice" : "registered";
+    todayEl.textContent = `A session is in progress (part ${t.part}).` +
+      (t.resume_in_s > 0 ? ` You can continue in ${t.resume_in_s} s.` : "");
+    startBtn.textContent = "Continue";
+    startBtn.onclick = () => begin("resume");
+    practiceBtn.disabled = true;
+    if (t.resume_in_s > 0) {
+      startBtn.disabled = true;
+      setTimeout(refreshToday, t.resume_in_s * 1000 + 500);
+    }
+  } else {
+    startBtn.hidden = true;
+    todayEl.textContent = {
+      done_today: "Today's session is done. Come back tomorrow.",
+      complete: "The experiment is complete.",
+      no_assignment: "The experiment is not set up yet. Practice is available.",
+    }[t.state] || t.state;
+  }
+}
+
+practiceBtn.addEventListener("click", () => begin("practice"));
+
 window.addEventListener("keydown", (e) => { if (e.key === "Escape") stopRequested = true; });
-startBtn.addEventListener("click", runSession);
+refreshToday();
 
 (async () => {
   const f = await measureFrame();

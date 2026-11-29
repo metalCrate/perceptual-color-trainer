@@ -1,7 +1,7 @@
 {
   "protocol_id": "color-pl-n1",
-  "version": "1.0.0-m1-draft",
-  "status": "DRAFT: registered values from the charter; schedule and assignment not yet included (M2)",
+  "version": "1.1.0-m2-draft",
+  "status": "DRAFT: charter values plus research-lead decisions of 2026-11-29 (see amendments).",
   "color": {
     "space": "CIELAB",
     "white_point": "D65",
@@ -187,7 +187,15 @@
     "tile_px": 16,
     "dither": "shared 16x16 Bayer, same matrix all channels, phase (0,0), linear-light split",
     "background_lstar": 50.0,
-    "background_note": "ENGINEERING DEFAULT, not registered: neutral L*=50 surround and blank. Needs research-lead confirmation."
+    "background_note": "ENGINEERING DEFAULT, not registered: neutral L*=50 surround and blank. Needs research-lead confirmation.",
+    "frame_px": 4,
+    "frame_rgb": [
+      0,
+      0,
+      0
+    ],
+    "frame_note": "PENDING research-lead choice: black frame keeps the patch edge distinct from the L*=50 surround (L2 deviant reaches the surround grey near 4 dE00).",
+    "background_closeness_flag_de00": 3.0
   },
   "quantization_gap_max_de00": 0.05,
   "staircase": {
@@ -229,8 +237,10 @@
     "checkpoint": false
   },
   "session": {
-    "max_active_seconds": 900,
-    "max_sessions_per_local_day": 1
+    "max_active_seconds_per_part": 900,
+    "min_break_seconds": 60,
+    "max_sessions_per_local_day": 1,
+    "note": "A day's session may be split into pausable parts of at most 15 minutes active time each (research lead, 2026-11-29)."
   },
   "rendering_status": {
     "numerical_gate": "PASS_PENDING_INDEPENDENT_REVIEW (historical; evidence not in this workspace)",
@@ -239,5 +249,49 @@
     "gate_eligible": false,
     "m1_complete": false,
     "known_limitation": "Spatial dither introduces a fine texture; it is not established that observers cannot detect or use it. Canvas capture does not establish physical display emission."
-  }
+  },
+  "schedule": {
+    "days": 28,
+    "nominal_sessions": 20,
+    "baseline": {
+      "day": 1,
+      "assignment_region_reps": 2,
+      "other_region_reps": 1,
+      "order": "all regions once (seeded shuffle), then assignment regions again (seeded shuffle)"
+    },
+    "checkpoints": [
+      {
+        "id": "checkpoint14",
+        "day": 14
+      },
+      {
+        "id": "checkpoint28",
+        "day": 28
+      }
+    ],
+    "checkpoint_regions": "assignment (4 holdouts + 4 matched training), 1 staircase each, seeded order",
+    "measure_concurrent_staircases": 5,
+    "training": {
+      "regions": "matched_training",
+      "trials_per_session": 150,
+      "controller": "registered 3-down/1-up rule continued across sessions per region, no termination or censoring, clamped to bounds"
+    }
+  },
+  "amendments": [
+    {
+      "id": "A1",
+      "date": "2026-11-29",
+      "text": "Original seed and frozen assignment lost before any participant data. New seed and assignment generated prospectively with assignment-v1 (ctrainer/assignment.py) before baseline. The coordinate-distance criterion is reconstructed as nearest-neighbour CIELAB distance among MIDDLE regions."
+    },
+    {
+      "id": "A2",
+      "date": "2026-11-29",
+      "text": "Baseline: 2 staircases per assignment region, 1 per other region (24). First session is baseline only, split into pausable parts of at most 15 minutes active time. Anchors 1 in 10 at 10 dE00 in all session types. No feedback in baseline and checkpoints, feedback in training. Timeout = invalid, not repeated. Checkpoints at Day 14 and Day 28 on the 8 assignment regions. Training on the 4 matched-training regions, 150 trials per session."
+    },
+    {
+      "id": "A3",
+      "date": "2026-11-29",
+      "text": "Engineering defaults accepted: neutral L*=50 surround, 500 ms inter-trial interval, 500 ms feedback."
+    }
+  ]
 }

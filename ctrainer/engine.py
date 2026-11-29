@@ -3,24 +3,39 @@
 All state lives in SQLite; this module holds no session state in memory, so a
 server restart loses nothing and a re-sent response is answered from the
 stored trial instead of being scored twice.
+
+Session structure
+-----------------
+* practice    one staircase on a practice colour; never counts as data.
+* baseline    the baseline plan items (24 staircases), interleaved up to 5 at
+              a time, in parts of at most 15 minutes active time with breaks.
+              Unfinished items carry over to the next day's session.
+* checkpoint  Day 14 and Day 28: one staircase per assignment region.
+* training    150 trials on the matched-training regions, interleaved, each
+              region's staircase continuing from previous training sessions.
 """
 
 from __future__ import annotations
 
 import base64
+import dataclasses
+import hashlib
 import json
 import random
 import secrets
 import sqlite3
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
+from ctrainer import assignment as assign_mod
 from ctrainer import dither
 from ctrainer.color import delta_e00, lab_to_srgb8
 from ctrainer.deviant import OutOfGamutError, solve_foil
 from ctrainer.protocol import Protocol
 from ctrainer.staircase import Staircase
-from ctrainer.store import dumps, log_event, utc_now
+from ctrainer.store import dumps, log_event
+
+REGISTERED = ("baseline", "checkpoint", "training")
 
 
 class EngineError(Exception):
@@ -31,88 +46,355 @@ def _clock() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _today() -> date:
+    return _clock().astimezone().date()
+
+
 def _parse(ts: str) -> datetime:
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def utc_now() -> str:
+    """Timestamps that drive session logic come from the engine clock."""
+    return _iso(_clock())
+
+
+class _tx:
+    """BEGIN IMMEDIATE ... COMMIT/ROLLBACK."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __enter__(self):
+        self.conn.execute("BEGIN IMMEDIATE")
+        return self.conn
+
+    def __exit__(self, exc_type, exc, tb):
+        self.conn.execute("ROLLBACK" if exc_type else "COMMIT")
+        return False
+
+
+# --------------------------------------------------------------- assignment
+def get_assignment(conn) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM assignment WHERE id = 1").fetchone()
+
+
+def roles(conn) -> dict[str, str]:
+    """Server-side only: region_id -> 'holdout' | 'training'. Never sent to the client."""
+    row = get_assignment(conn)
+    if row is None:
+        return {}
+    out = {}
+    for p in json.loads(row["assignment_json"])["pairs"]:
+        out[p["holdout"]] = "holdout"
+        out[p["training"]] = "training"
+    return out
+
+
+def create_assignment(conn, protocol: Protocol) -> dict:
+    """Generate the seed, the frozen assignment and the measurement plan once."""
+    with _tx(conn):
+        if get_assignment(conn) is not None:
+            raise EngineError("an assignment already exists and is frozen")
+        if conn.execute("SELECT 1 FROM sessions WHERE mode != 'practice' LIMIT 1").fetchone():
+            raise EngineError("registered sessions exist; refusing to create an assignment")
+        seed = secrets.token_hex(32)
+        plan_seed = secrets.token_hex(16)
+        a = assign_mod.derive(protocol, seed)
+        conn.execute(
+            "INSERT INTO assignment(id, created_at, algorithm, seed, seed_sha256, assignment_json,"
+            " assignment_sha256, plan_seed, protocol_sha256) VALUES (1,?,?,?,?,?,?,?,?)",
+            (utc_now(), a["algorithm"], seed, hashlib.sha256(seed.encode()).hexdigest(),
+             assign_mod.canonical(a), assign_mod.sha(a), plan_seed, protocol.sha256),
+        )
+        _create_plan(conn, protocol, a, plan_seed)
+        log_event(conn, "assignment_created", None, assignment_sha256=assign_mod.sha(a),
+                  seed_sha256=hashlib.sha256(seed.encode()).hexdigest())
+    return {"assignment_sha256": assign_mod.sha(a), "seed_sha256": hashlib.sha256(seed.encode()).hexdigest()}
+
+
+def _create_plan(conn, protocol: Protocol, a: dict, plan_seed: str) -> None:
+    assigned = sorted({p["holdout"] for p in a["pairs"]} | {p["training"] for p in a["pairs"]})
+    everything = sorted(protocol.raw["regions"])
+    b = protocol.raw["schedule"]["baseline"]
+    rng = random.Random(f"{plan_seed}:baseline")
+    first = [(r, 1) for r in everything] * 1
+    rng.shuffle(first)
+    items = list(first)
+    for rep in range(2, max(b["assignment_region_reps"], b["other_region_reps"]) + 1):
+        more = [(r, rep) for r in everything
+                if rep <= (b["assignment_region_reps"] if r in assigned else b["other_region_reps"])]
+        rng.shuffle(more)
+        items += more
+    phases = {"baseline": items}
+    for cp in protocol.raw["schedule"]["checkpoints"]:
+        order = [(r, 1) for r in assigned]
+        random.Random(f"{plan_seed}:{cp['id']}").shuffle(order)
+        phases[cp["id"]] = order
+    for phase, seq in phases.items():
+        for ord_, (region, rep) in enumerate(seq, 1):
+            conn.execute(
+                "INSERT INTO plan_items(id, phase, ord, region_id, rep, status) VALUES (?,?,?,?,?, 'pending')",
+                (str(uuid.uuid4()), phase, ord_, region, rep),
+            )
+
+
+def verify_assignment(conn, protocol: Protocol) -> dict:
+    row = get_assignment(conn)
+    if row is None:
+        return {"ok": False, "reason": "no assignment"}
+    rederived = assign_mod.derive(protocol, row["seed"])
+    ok = (assign_mod.sha(rederived) == row["assignment_sha256"]
+          and assign_mod.canonical(rederived) == row["assignment_json"]
+          and hashlib.sha256(row["seed"].encode()).hexdigest() == row["seed_sha256"])
+    return {"ok": ok, "assignment_sha256": row["assignment_sha256"], "created_at": row["created_at"]}
+
+
+# ---------------------------------------------------------------- day state
+def _day_index(conn, today: date) -> int | None:
+    a = get_assignment(conn)
+    if a is None or a["start_local_date"] is None:
+        return None
+    return (today - date.fromisoformat(a["start_local_date"])).days + 1
+
+
+def _phase_done(conn, phase: str) -> bool:
+    n = conn.execute("SELECT COUNT(*) FROM plan_items WHERE phase = ? AND status != 'done'", (phase,)).fetchone()[0]
+    return n == 0
+
+
+def _phase_started(conn, phase: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM plan_items WHERE phase = ? AND status != 'pending' LIMIT 1", (phase,)
+    ).fetchone() is not None or conn.execute(
+        "SELECT 1 FROM blocks b JOIN plan_items p ON p.id = b.plan_item_id WHERE p.phase = ? LIMIT 1", (phase,)
+    ).fetchone() is not None
+
+
+def next_phase(conn, today: date) -> str:
+    """Which registered session today's session should be."""
+    if get_assignment(conn) is None:
+        return "no_assignment"
+    if not _phase_done(conn, "baseline"):
+        return "baseline"
+    day = _day_index(conn, today) or 1
+    if day >= 28:
+        return "complete" if _phase_done(conn, "checkpoint28") else "checkpoint28"
+    if day >= 14 and not _phase_done(conn, "checkpoint14"):
+        return "checkpoint14"
+    return "training"
+
+
+def _close_stale(conn, today: date) -> None:
+    """End sessions from earlier days that were left open."""
+    for s in conn.execute("SELECT * FROM sessions WHERE status = 'active'").fetchall():
+        if s["local_date"] != today.isoformat():
+            _end_session_locked(conn, s["id"], "day_over")
+
+
+def today_state(conn, protocol: Protocol) -> dict:
+    """What the participant page should offer. Contains no assignment roles."""
+    today = _today()
+    with _tx(conn):
+        _close_stale(conn, today)
+    s = conn.execute(
+        "SELECT * FROM sessions WHERE status = 'active' ORDER BY started_at DESC LIMIT 1"
+    ).fetchone()
+    if s is not None:
+        part = _last_part(conn, s["id"])
+        paused = part is not None and part["ended_at"] is not None
+        wait = 0
+        if paused:
+            wait = max(0, protocol.raw["session"]["min_break_seconds"] - (_clock() - _parse(part["ended_at"])).total_seconds())
+        return {"state": "paused" if paused else "running", "session_id": s["id"], "mode": s["mode"],
+                "part": part["part"] if part else 0, "resume_in_s": round(wait), **_remaining(conn, s["id"])}
+    phase = next_phase(conn, today)
+    done_today = conn.execute(
+        "SELECT 1 FROM sessions WHERE mode != 'practice' AND local_date = ? LIMIT 1", (today.isoformat(),)
+    ).fetchone() is not None
+    if phase in ("no_assignment", "complete"):
+        return {"state": phase}
+    if done_today:
+        return {"state": "done_today"}
+    return {"state": "ready", "phase": "checkpoint" if phase.startswith("checkpoint") else phase,
+            "day": _day_index(conn, today) or 1}
+
+
+def _remaining(conn, session_id) -> dict:
+    n = conn.execute(
+        "SELECT COUNT(*) FROM blocks WHERE session_id = ? AND status = 'active'", (session_id,)
+    ).fetchone()[0]
+    total = conn.execute("SELECT COUNT(*) FROM blocks WHERE session_id = ?", (session_id,)).fetchone()[0]
+    return {"blocks_left": n, "blocks_total": total}
+
+
 # ------------------------------------------------------------------ sessions
-def start_session(
-    conn: sqlite3.Connection,
-    protocol: Protocol,
-    *,
-    mode: str,
-    region_ids: list[str],
-    client_info: dict | None = None,
-) -> str:
-    """Create a session with one staircase block per region, in order.
-
-    M1 allows only ``practice`` sessions. Registered modes arrive with the
-    M2 schedule, assignment import and day rules.
-    """
-    if mode != "practice":
-        raise EngineError("only practice sessions are available until the registered schedule exists")
-    if not region_ids:
-        raise EngineError("at least one region is required")
-    regions = [protocol.region(r) for r in region_ids]
-
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        _expire_stale(conn, protocol)
+def start_session(conn, protocol: Protocol, *, mode: str = "registered",
+                  region_ids: list[str] | None = None, client_info: dict | None = None) -> str:
+    today = _today()
+    with _tx(conn):
+        _close_stale(conn, today)
         active = conn.execute("SELECT id FROM sessions WHERE status = 'active'").fetchone()
         if active:
             raise EngineError(f"another session is active: {active['id']}")
-        sid = str(uuid.uuid4())
-        now = _clock()
-        conn.execute(
-            "INSERT INTO sessions(id, mode, protocol_version, protocol_sha256, rng_seed, local_date,"
-            " started_at, status, client_info) VALUES (?,?,?,?,?,?,?,?,?)",
-            (
-                sid, mode, protocol.raw["version"], protocol.sha256, secrets.token_hex(16),
-                now.astimezone().date().isoformat(), now.isoformat().replace("+00:00", "Z"),
-                "active", dumps(client_info or {}),
-            ),
-        )
-        feedback = 1 if protocol.raw["feedback"][mode] else 0
-        for seq, region in enumerate(regions, 1):
-            conn.execute(
-                "INSERT INTO blocks(id, session_id, seq, kind, region_id, axis, direction, feedback, status)"
-                " VALUES (?,?,?,?,?,?,?,?,?)",
-                (str(uuid.uuid4()), sid, seq, "staircase", region.region_id, region.axis,
-                 region.direction, feedback, "active"),
-            )
-        log_event(conn, "session_started", sid, mode=mode, regions=region_ids,
-                  protocol_sha256=protocol.sha256)
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
+        if mode == "practice":
+            ids = region_ids or ["P1"]
+            for r in ids:
+                if not protocol.region(r).practice:
+                    raise EngineError("practice sessions may only use practice regions")
+            sid = _insert_session(conn, protocol, "practice", today, client_info)
+            for seq, r in enumerate(ids, 1):
+                _insert_block(conn, protocol, sid, seq, protocol.region(r), "measure", "practice", None)
+        elif mode == "registered":
+            sid = _start_registered(conn, protocol, today, client_info)
+        else:
+            raise EngineError(f"unknown mode: {mode}")
+        conn.execute("INSERT INTO session_parts(session_id, part, started_at) VALUES (?, 1, ?)", (sid, utc_now()))
+        log_event(conn, "session_started", sid, mode=mode, protocol_sha256=protocol.sha256)
     return sid
 
 
-def _expire_stale(conn: sqlite3.Connection, protocol: Protocol) -> None:
-    limit = protocol.raw["session"]["max_active_seconds"]
-    for row in conn.execute("SELECT id, started_at FROM sessions WHERE status = 'active'").fetchall():
-        if (_clock() - _parse(row["started_at"])).total_seconds() > limit + protocol.timing["response_window"] / 1000 + 60:
-            conn.execute("UPDATE sessions SET status = 'abandoned', ended_at = ? WHERE id = ?", (utc_now(), row["id"]))
-            log_event(conn, "session_abandoned", row["id"])
+def _insert_session(conn, protocol, mode, today, client_info) -> str:
+    sid = str(uuid.uuid4())
+    conn.execute(
+        "INSERT INTO sessions(id, mode, protocol_version, protocol_sha256, rng_seed, local_date,"
+        " started_at, status, client_info) VALUES (?,?,?,?,?,?,?,?,?)",
+        (sid, mode, protocol.raw["version"], protocol.sha256, secrets.token_hex(16), today.isoformat(),
+         utc_now(), "active", dumps(client_info or {})),
+    )
+    return sid
 
 
-def end_session(conn: sqlite3.Connection, session_id: str, reason: str = "participant") -> dict:
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        s = _session(conn, session_id)
-        if s["status"] == "active":
+def _insert_block(conn, protocol, sid, seq, region, role, mode, plan_item_id) -> str:
+    bid = str(uuid.uuid4())
+    feedback = 1 if protocol.raw["feedback"][mode] else 0
+    conn.execute(
+        "INSERT INTO blocks(id, session_id, seq, kind, region_id, axis, direction, feedback, status,"
+        " plan_item_id, role) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (bid, sid, seq, "staircase", region.region_id, region.axis, region.direction, feedback, "active",
+         plan_item_id, role),
+    )
+    return bid
+
+
+def _start_registered(conn, protocol, today, client_info) -> str:
+    a = get_assignment(conn)
+    if a is None:
+        raise EngineError("no assignment yet: run `python -m ctrainer assign` first")
+    if conn.execute(
+        "SELECT 1 FROM sessions WHERE mode != 'practice' AND local_date = ? LIMIT 1", (today.isoformat(),)
+    ).fetchone():
+        raise EngineError("today's session has already been run")
+    if a["start_local_date"] is None:
+        conn.execute("UPDATE assignment SET start_local_date = ? WHERE id = 1", (today.isoformat(),))
+    _log_missed_days(conn, today)
+    phase = next_phase(conn, today)
+    if phase in ("no_assignment", "complete"):
+        raise EngineError(f"no session to run: {phase}")
+    if phase == "checkpoint28" and not _phase_started(conn, "checkpoint14"):
+        log_event(conn, "checkpoint_missed", None, checkpoint="checkpoint14")
+    mode = "checkpoint" if phase.startswith("checkpoint") else phase
+    sid = _insert_session(conn, protocol, mode, today, client_info)
+    if phase == "training":
+        trained = sorted(r for r, role in roles(conn).items() if role == "training")
+        random.Random(f"{a['plan_seed']}:{sid}").shuffle(trained)
+        for seq, r in enumerate(trained, 1):
+            _insert_block(conn, protocol, sid, seq, protocol.region(r), "training", "training", None)
+    else:
+        items = conn.execute(
+            "SELECT * FROM plan_items WHERE phase = ? AND status != 'done' ORDER BY ord", (phase,)
+        ).fetchall()
+        for seq, it in enumerate(items, 1):
+            bid = _insert_block(conn, protocol, sid, seq, protocol.region(it["region_id"]), "measure", mode, it["id"])
+            conn.execute("UPDATE plan_items SET status = 'running', block_id = ? WHERE id = ?", (bid, it["id"]))
+    return sid
+
+
+def _log_missed_days(conn, today: date) -> None:
+    a = get_assignment(conn)
+    start = date.fromisoformat(a["start_local_date"])
+    held = {r[0] for r in conn.execute("SELECT DISTINCT local_date FROM sessions WHERE mode != 'practice'")}
+    d = start
+    while d < today:
+        if d.isoformat() not in held:
             conn.execute(
-                "UPDATE sessions SET status = 'ended_early', ended_at = ? WHERE id = ?",
-                (utc_now(), session_id),
+                "INSERT OR IGNORE INTO missed_days(local_date, day_index, logged_at) VALUES (?,?,?)",
+                (d.isoformat(), (d - start).days + 1, utc_now()),
             )
-            conn.execute("UPDATE blocks SET status = 'stopped' WHERE session_id = ? AND status = 'active'", (session_id,))
-            log_event(conn, "session_ended_early", session_id, reason=reason)
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
+        d += timedelta(days=1)
+
+
+def _last_part(conn, sid) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM session_parts WHERE session_id = ? ORDER BY part DESC LIMIT 1", (sid,)
+    ).fetchone()
+
+
+def pause_session(conn, session_id: str, reason: str = "participant") -> dict:
+    with _tx(conn):
+        s = _session(conn, session_id)
+        if s["status"] != "active":
+            raise EngineError(f"session is {s['status']}")
+        _end_part(conn, session_id, reason)
+    return {"status": "paused"}
+
+
+def _end_part(conn, sid, reason) -> None:
+    part = _last_part(conn, sid)
+    if part is not None and part["ended_at"] is None:
+        conn.execute(
+            "UPDATE session_parts SET ended_at = ?, end_reason = ? WHERE session_id = ? AND part = ?",
+            (utc_now(), reason, sid, part["part"]),
+        )
+        log_event(conn, "part_ended", sid, part=part["part"], reason=reason)
+
+
+def resume_session(conn, protocol: Protocol, session_id: str) -> dict:
+    with _tx(conn):
+        _close_stale(conn, _today())
+        s = _session(conn, session_id)
+        if s["status"] != "active":
+            raise EngineError(f"session is {s['status']}")
+        part = _last_part(conn, session_id)
+        if part["ended_at"] is None:
+            return {"status": "running", "part": part["part"]}
+        waited = (_clock() - _parse(part["ended_at"])).total_seconds()
+        need = protocol.raw["session"]["min_break_seconds"]
+        if waited < need:
+            raise EngineError(f"take a break of at least {need} s before continuing")
+        conn.execute(
+            "INSERT INTO session_parts(session_id, part, started_at) VALUES (?,?,?)",
+            (session_id, part["part"] + 1, utc_now()),
+        )
+        log_event(conn, "part_started", session_id, part=part["part"] + 1)
+    return {"status": "running", "part": part["part"] + 1}
+
+
+def end_session(conn, session_id: str, reason: str = "participant") -> dict:
+    with _tx(conn):
+        _end_session_locked(conn, session_id, reason)
     return {"status": _session(conn, session_id)["status"]}
+
+
+def _end_session_locked(conn, session_id, reason) -> None:
+    s = _session(conn, session_id)
+    if s["status"] != "active":
+        return
+    _end_part(conn, session_id, reason)
+    conn.execute("UPDATE sessions SET status = 'ended_early', ended_at = ? WHERE id = ?", (utc_now(), session_id))
+    for b in conn.execute("SELECT * FROM blocks WHERE session_id = ? AND status = 'active'", (session_id,)).fetchall():
+        conn.execute("UPDATE blocks SET status = 'stopped' WHERE id = ?", (b["id"],))
+        if b["plan_item_id"]:
+            # An unfinished staircase is restarted from scratch next time; its trials stay as data.
+            conn.execute(
+                "UPDATE plan_items SET status = 'pending', block_id = NULL WHERE id = ? AND status = 'running'",
+                (b["plan_item_id"],),
+            )
+    log_event(conn, "session_ended_early", session_id, reason=reason)
 
 
 def _session(conn, session_id) -> sqlite3.Row:
@@ -122,14 +404,22 @@ def _session(conn, session_id) -> sqlite3.Row:
     return row
 
 
-def _current_block(conn, session_id) -> sqlite3.Row | None:
-    return conn.execute(
-        "SELECT * FROM blocks WHERE session_id = ? AND status = 'active' ORDER BY seq LIMIT 1",
-        (session_id,),
-    ).fetchone()
+# --------------------------------------------------------------- staircases
+def _tracking(protocol: Protocol):
+    big = 10 ** 9
+    return dataclasses.replace(protocol.staircase, target_reversals=big, max_valid_trials=big,
+                               censor_consecutive_bound_hits=big)
 
 
 def block_staircase(conn, protocol: Protocol, block_id: str) -> Staircase:
+    block = conn.execute("SELECT * FROM blocks WHERE id = ?", (block_id,)).fetchone()
+    if block["role"] == "training":
+        rows = conn.execute(
+            "SELECT t.correct FROM trials t JOIN blocks b ON b.id = t.block_id"
+            " WHERE b.role = 'training' AND t.region_id = ? AND t.status = 'valid' AND t.is_anchor = 0"
+            " ORDER BY t.committed_at, t.rowid", (block["region_id"],),
+        ).fetchall()
+        return Staircase.replay(_tracking(protocol), [r["correct"] for r in rows])
     rows = conn.execute(
         "SELECT correct FROM trials WHERE block_id = ? AND status = 'valid' AND is_anchor = 0 ORDER BY seq",
         (block_id,),
@@ -138,12 +428,12 @@ def block_staircase(conn, protocol: Protocol, block_id: str) -> Staircase:
 
 
 # -------------------------------------------------------------------- trials
-def _is_anchor(seed: str, block_id: str, seq: int, every: int) -> bool:
-    if every <= 0:
-        return False
-    group = (seq - 1) // every
-    pos = random.Random(f"{seed}:{block_id}:anchor:{group}").randrange(every)
-    return (seq - 1) % every == pos
+def background_lab(protocol: Protocol) -> tuple[float, float, float]:
+    return (float(protocol.raw["display"]["background_lstar"]), 0.0, 0.0)
+
+
+def background_rgb(protocol: Protocol) -> list[int]:
+    return list(lab_to_srgb8(background_lab(protocol)))
 
 
 def _stimulus(protocol: Protocol, region, level: float):
@@ -153,16 +443,16 @@ def _stimulus(protocol: Protocol, region, level: float):
     ref_ach = dither.achieved_lab(ref_patch)
     dev_ach = dither.achieved_lab(dev_patch)
     achieved = delta_e00(ref_ach, dev_ach)
+    bg = background_lab(protocol)
     return {
         "deviant_lab": deviant_lab,
-        "ref_tile": ref_patch[:16, :16],
-        "dev_tile": dev_patch[:16, :16],
         "ref_sha": dither.patch_sha256(ref_patch),
         "dev_sha": dither.patch_sha256(dev_patch),
         "ref_ach": ref_ach,
         "dev_ach": dev_ach,
         "achieved": achieved,
         "gap": abs(achieved - level),
+        "bg_min": min(delta_e00(ref_ach, bg), delta_e00(dev_ach, bg)),
     }
 
 
@@ -170,118 +460,126 @@ def _b64(tile) -> str:
     return base64.b64encode(tile.tobytes()).decode("ascii")
 
 
-def _client_spec(protocol: Protocol, session: sqlite3.Row, trial: sqlite3.Row) -> dict:
+def _client_spec(protocol: Protocol, trial: sqlite3.Row) -> dict:
     """What the browser receives. No region, axis, level, role or answer."""
     ref_tile = dither.tile_for_lab(json.loads(trial["reference_lab"]))
     dev_tile = dither.tile_for_lab(json.loads(trial["deviant_target_lab"]))
     if dither.patch_sha256(dither.render_patch(dev_tile)) != trial["deviant_patch_sha256"]:
         raise EngineError("regenerated stimulus does not match the stored hash")
     intervals = (dev_tile, ref_tile) if trial["deviant_interval"] == 1 else (ref_tile, dev_tile)
+    d = protocol.raw["display"]
     return {
         "type": "trial",
         "trial_id": trial["id"],
         "timing_ms": protocol.timing,
         "timing_tolerance_ms": protocol.raw["timing_tolerance_ms"],
-        "patch_px": protocol.raw["display"]["patch_px"],
+        "patch_px": d["patch_px"],
+        "frame_px": d.get("frame_px", 0),
+        "frame_rgb": d.get("frame_rgb", [0, 0, 0]),
+        "background_rgb": background_rgb(protocol),
         "reference_tile_b64": _b64(ref_tile),
         "interval_1_tile_b64": _b64(intervals[0]),
         "interval_2_tile_b64": _b64(intervals[1]),
-        "background_rgb": background_rgb(protocol),
     }
 
 
-def background_rgb(protocol: Protocol) -> list[int]:
-    lstar = protocol.raw["display"]["background_lstar"]
-    return list(lab_to_srgb8((lstar, 0.0, 0.0)))
+def next_trial(conn, protocol: Protocol, session_id: str) -> dict:
+    """Return the pending trial, a new trial, a pause, or 'done'."""
+    with _tx(conn):
+        _close_stale(conn, _today())
+        return _next_trial_locked(conn, protocol, session_id)
 
 
-def next_trial(conn: sqlite3.Connection, protocol: Protocol, session_id: str) -> dict:
-    """Return the pending trial, a new trial, or a 'done' message."""
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        result = _next_trial_locked(conn, protocol, session_id)
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
-    return result
+def _part_elapsed(conn, sid) -> float:
+    part = _last_part(conn, sid)
+    return (_clock() - _parse(part["started_at"])).total_seconds()
 
 
-def _elapsed(session) -> float:
-    return (_clock() - _parse(session["started_at"])).total_seconds()
+def _progress(conn, sid) -> dict:
+    n = conn.execute("SELECT COUNT(*) FROM trials WHERE session_id = ? AND status != 'pending'", (sid,)).fetchone()[0]
+    return {"trials_done": n, **_remaining(conn, sid)}
 
 
-def _progress(conn, session) -> dict:
-    n = conn.execute(
-        "SELECT COUNT(*) FROM trials WHERE session_id = ? AND status != 'pending'", (session["id"],)
-    ).fetchone()[0]
-    return {"trials_done": n, "elapsed_s": round(_elapsed(session), 1)}
+def _active_blocks(conn, protocol, sid) -> list[sqlite3.Row]:
+    rows = conn.execute(
+        "SELECT * FROM blocks WHERE session_id = ? AND status = 'active' ORDER BY seq", (sid,)
+    ).fetchall()
+    if rows and rows[0]["role"] == "measure":
+        rows = rows[: int(protocol.raw["schedule"]["measure_concurrent_staircases"])]
+    return rows
 
 
-def _next_trial_locked(conn, protocol, session_id) -> dict:
-    session = _session(conn, session_id)
+def _next_trial_locked(conn, protocol, sid) -> dict:
+    session = _session(conn, sid)
     if session["status"] != "active":
-        return {"type": "done", "reason": session["status"], **_progress(conn, session)}
-
-    block = _current_block(conn, session_id)
-    if block is None:
-        _complete_session(conn, session_id)
-        return {"type": "done", "reason": "completed", **_progress(conn, session)}
+        return {"type": "done", "reason": session["status"], **_progress(conn, sid)}
+    part = _last_part(conn, sid)
+    if part["ended_at"] is not None:
+        return {"type": "pause", "reason": part["end_reason"], "part": part["part"], **_progress(conn, sid)}
 
     pending = conn.execute(
-        "SELECT * FROM trials WHERE block_id = ? AND status = 'pending' ORDER BY seq DESC LIMIT 1",
-        (block["id"],),
+        "SELECT * FROM trials WHERE session_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1", (sid,)
     ).fetchone()
     if pending is not None:
-        log_event(conn, "trial_reissued", session_id, trial_id=pending["id"])
-        return {**_client_spec(protocol, session, pending), **_progress(conn, session)}
+        log_event(conn, "trial_reissued", sid, trial_id=pending["id"])
+        return {**_client_spec(protocol, pending), **_progress(conn, sid)}
 
-    if _elapsed(session) > protocol.raw["session"]["max_active_seconds"]:
-        conn.execute("UPDATE sessions SET status = 'expired', ended_at = ? WHERE id = ?", (utc_now(), session_id))
-        conn.execute("UPDATE blocks SET status = 'stopped' WHERE session_id = ? AND status = 'active'", (session_id,))
-        log_event(conn, "session_expired", session_id)
-        return {"type": "done", "reason": "time_limit", **_progress(conn, session)}
+    blocks = _active_blocks(conn, protocol, sid)
+    if not blocks:
+        _complete_session(conn, sid)
+        return {"type": "done", "reason": "completed", **_progress(conn, sid)}
 
-    sc = block_staircase(conn, protocol, block["id"])
-    seq = conn.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM trials WHERE block_id = ?", (block["id"],)).fetchone()[0]
+    if _part_elapsed(conn, sid) > protocol.raw["session"]["max_active_seconds_per_part"]:
+        _end_part(conn, sid, "time")
+        return {"type": "pause", "reason": "time", "part": part["part"], **_progress(conn, sid)}
+
+    n_session = conn.execute("SELECT COUNT(*) FROM trials WHERE session_id = ?", (sid,)).fetchone()[0] + 1
+    rng = random.Random(f"{session['rng_seed']}:{n_session}")
+    last = conn.execute(
+        "SELECT block_id FROM trials WHERE session_id = ? ORDER BY created_at DESC LIMIT 1", (sid,)
+    ).fetchone()
+    choices = [b for b in blocks if last is None or b["id"] != last["block_id"]] or blocks
+    block = rng.choice(choices)
+
     anchors = protocol.raw["anchors"]
-    is_anchor = _is_anchor(session["rng_seed"], block["id"], seq, int(anchors["every_n_trials"]))
+    every = int(anchors["every_n_trials"])
+    is_anchor = every > 0 and (n_session - 1) % every == random.Random(
+        f"{session['rng_seed']}:anchor:{(n_session - 1) // every}").randrange(every)
+    sc = block_staircase(conn, protocol, block["id"])
     level = float(anchors["level_de00"]) if is_anchor else sc.level
     region = protocol.region(block["region_id"])
     try:
         stim = _stimulus(protocol, region, level)
     except OutOfGamutError as exc:
-        log_event(conn, "stimulus_out_of_gamut", session_id, region=region.region_id, level=level, error=str(exc))
+        log_event(conn, "stimulus_out_of_gamut", sid, block_id=block["id"], level=level, error=str(exc))
         raise EngineError(f"stimulus out of gamut: {exc}") from exc
     if stim["gap"] > protocol.raw["quantization_gap_max_de00"]:
-        log_event(conn, "quantization_gap_exceeded", session_id, region=region.region_id, level=level, gap=stim["gap"])
+        log_event(conn, "quantization_gap_exceeded", sid, block_id=block["id"], level=level, gap=stim["gap"])
         raise EngineError(f"quantization gap {stim['gap']:.4f} exceeds the registered maximum")
 
-    rng = random.Random(f"{session['rng_seed']}:{block['id']}:{seq}")
+    seq = conn.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM trials WHERE block_id = ?", (block["id"],)).fetchone()[0]
     deviant_interval = rng.choice((1, 2))
     trial_id = str(uuid.uuid4())
     conn.execute(
         "INSERT INTO trials(id, session_id, block_id, seq, created_at, is_anchor, region_id, axis, direction,"
         " requested_de00, reference_lab, deviant_target_lab, reference_achieved_lab, deviant_achieved_lab,"
         " achieved_de00, quantization_gap, reference_patch_sha256, deviant_patch_sha256, deviant_interval,"
-        " controller_before, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (
-            trial_id, session_id, block["id"], seq, utc_now(), int(is_anchor), region.region_id, region.axis,
-            region.direction, level, dumps(list(region.lab)), dumps(list(stim["deviant_lab"])),
-            dumps(list(stim["ref_ach"])), dumps(list(stim["dev_ach"])), stim["achieved"], stim["gap"],
-            stim["ref_sha"], stim["dev_sha"], deviant_interval, dumps(sc.snapshot()), "pending",
-        ),
+        " controller_before, status, bg_min_de00) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (trial_id, sid, block["id"], seq, utc_now(), int(is_anchor), region.region_id, region.axis,
+         region.direction, level, dumps(list(region.lab)), dumps(list(stim["deviant_lab"])),
+         dumps(list(stim["ref_ach"])), dumps(list(stim["dev_ach"])), stim["achieved"], stim["gap"],
+         stim["ref_sha"], stim["dev_sha"], deviant_interval, dumps(sc.snapshot()), "pending", stim["bg_min"]),
     )
     trial = conn.execute("SELECT * FROM trials WHERE id = ?", (trial_id,)).fetchone()
-    return {**_client_spec(protocol, session, trial), **_progress(conn, session)}
+    return {**_client_spec(protocol, trial), **_progress(conn, sid)}
 
 
-def _complete_session(conn, session_id) -> None:
+def _complete_session(conn, sid) -> None:
+    _end_part(conn, sid, "completed")
     conn.execute(
-        "UPDATE sessions SET status = 'completed', ended_at = ? WHERE id = ? AND status = 'active'",
-        (utc_now(), session_id),
+        "UPDATE sessions SET status = 'completed', ended_at = ? WHERE id = ? AND status = 'active'", (utc_now(), sid)
     )
-    log_event(conn, "session_completed", session_id)
+    log_event(conn, "session_completed", sid)
 
 
 # ---------------------------------------------------------------- responses
@@ -291,17 +589,14 @@ def _validate(protocol: Protocol, trial, report: dict) -> list[str]:
     tol = protocol.raw["timing_tolerance_ms"]
     response = report.get("response")
     rt = report.get("rt_ms")
-    if response is None:
-        reasons.append("timeout")
-    elif rt is None or not (0 <= float(rt) <= t["response_window"]):
+    if response is None or rt is None or not (0 <= float(rt) <= t["response_window"]):
         reasons.append("timeout")
     if report.get("focus_lost"):
         reasons.append("focus_lost")
     durations = report.get("durations_ms") or {}
-    for phase, key in (("reference", "reference"), ("blank_after_reference", "blank_after_reference"),
-                       ("interval_1", "interval_1"), ("isi", "isi"), ("interval_2", "interval_2")):
+    for phase in ("reference", "blank_after_reference", "interval_1", "isi", "interval_2"):
         d = durations.get(phase)
-        if d is None or abs(float(d) - t[key]) > tol:
+        if d is None or abs(float(d) - t[phase]) > tol:
             reasons.append("timing")
             break
     capture = report.get("capture") or {}
@@ -316,26 +611,16 @@ def _validate(protocol: Protocol, trial, report: dict) -> list[str]:
     return reasons
 
 
-def submit_response(conn: sqlite3.Connection, protocol: Protocol, trial_id: str, report: dict) -> dict:
+def submit_response(conn, protocol: Protocol, trial_id: str, report: dict) -> dict:
     """Commit one response atomically. Re-sending returns the stored outcome."""
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        out = _submit_locked(conn, protocol, trial_id, report)
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
-    return out
+    with _tx(conn):
+        return _submit_locked(conn, protocol, trial_id, report)
 
 
 def _outcome(trial, feedback: bool, block_done: bool, duplicate: bool) -> dict:
     show = feedback and trial["status"] == "valid"
-    return {
-        "status": trial["status"],
-        "feedback": (bool(trial["correct"]) if show else None),
-        "block_done": block_done,
-        "duplicate": duplicate,
-    }
+    return {"status": trial["status"], "feedback": (bool(trial["correct"]) if show else None),
+            "block_done": block_done, "duplicate": duplicate}
 
 
 def _submit_locked(conn, protocol, trial_id, report) -> dict:
@@ -348,23 +633,24 @@ def _submit_locked(conn, protocol, trial_id, report) -> dict:
         return _outcome(trial, bool(block["feedback"]), block["status"] != "active", True)
 
     session = _session(conn, trial["session_id"])
-    reasons = _validate(protocol, trial, report)
-    if session["status"] != "active":
-        reasons.append(f"session_{session['status']}")
     response = report.get("response")
     if response not in (1, 2, None):
         raise EngineError("response must be 1, 2 or null")
+    reasons = _validate(protocol, trial, report)
+    if session["status"] != "active":
+        reasons.append(f"session_{session['status']}")
+    if block["status"] != "active":
+        reasons.append("block_closed")
     correct = None if response is None else int(response == trial["deviant_interval"])
     status = "invalid" if reasons else "valid"
 
     controller_after = None
     block_done = False
-    if status == "valid" and not trial["is_anchor"] and block["status"] == "active":
+    if status == "valid" and not trial["is_anchor"]:
         sc = block_staircase(conn, protocol, block["id"])
         sc.update(bool(correct))
         controller_after = sc.snapshot()
-        if sc.finished:
-            block_done = True
+        block_done = block["role"] == "measure" and sc.finished
 
     client_report = {k: report.get(k) for k in ("durations_ms", "capture", "focus_lost", "frame_ms", "user_agent", "dpr")}
     conn.execute(
@@ -373,15 +659,27 @@ def _submit_locked(conn, protocol, trial_id, report) -> dict:
         (status, ",".join(reasons) or None, response, correct, report.get("rt_ms"), dumps(client_report),
          dumps(controller_after) if controller_after else None, utc_now(), trial_id),
     )
+    sid = trial["session_id"]
     if block_done:
-        sc_final = block_staircase(conn, protocol, block["id"])
-        conn.execute(
-            "UPDATE blocks SET status = 'finished', result = ? WHERE id = ?",
-            (dumps({**sc_final.estimate(), "reversals": sc_final.reversal_levels}), block["id"]),
-        )
-        log_event(conn, "block_finished", trial["session_id"], block_id=block["id"], region=block["region_id"],
-                  result=sc_final.estimate())
-        if _current_block(conn, trial["session_id"]) is None:
-            _complete_session(conn, trial["session_id"])
+        _finish_block(conn, protocol, block)
+    if block["role"] == "training":
+        n = conn.execute("SELECT COUNT(*) FROM trials WHERE session_id = ? AND status != 'pending'", (sid,)).fetchone()[0]
+        if n >= int(protocol.raw["schedule"]["training"]["trials_per_session"]):
+            for b in conn.execute("SELECT * FROM blocks WHERE session_id = ? AND status = 'active'", (sid,)).fetchall():
+                _finish_block(conn, protocol, b)
+            block_done = True
+    if block_done and not conn.execute(
+        "SELECT 1 FROM blocks WHERE session_id = ? AND status = 'active' LIMIT 1", (sid,)
+    ).fetchone():
+        _complete_session(conn, sid)
     trial = conn.execute("SELECT * FROM trials WHERE id = ?", (trial_id,)).fetchone()
     return _outcome(trial, bool(block["feedback"]), block_done, False)
+
+
+def _finish_block(conn, protocol, block) -> None:
+    sc = block_staircase(conn, protocol, block["id"])
+    result = sc.snapshot() if block["role"] == "training" else {**sc.estimate(), "reversals": sc.reversal_levels}
+    conn.execute("UPDATE blocks SET status = 'finished', result = ? WHERE id = ?", (dumps(result), block["id"]))
+    if block["plan_item_id"]:
+        conn.execute("UPDATE plan_items SET status = 'done' WHERE id = ?", (block["plan_item_id"],))
+    log_event(conn, "block_finished", block["session_id"], block_id=block["id"])

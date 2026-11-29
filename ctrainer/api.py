@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
@@ -24,6 +24,7 @@ STATIC = Path(__file__).resolve().parent / "static"
 
 class StartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    mode: Literal["practice", "registered"] = "practice"
     client_info: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -40,7 +41,7 @@ class ResponseReport(BaseModel):
 
 
 def create_app(db_path: str | None = None, protocol_path: str | None = None, practice_region: str = "P1") -> FastAPI:
-    db_path = db_path or os.environ.get("CTRAINER_DB", "practice.db")
+    db_path = db_path or os.environ.get("CTRAINER_DB", "experiment.db")
     protocol = Protocol.load(protocol_path) if protocol_path else Protocol.load()
     conn = store.connect(db_path, create=True)
     lock = threading.Lock()
@@ -66,10 +67,27 @@ def create_app(db_path: str | None = None, protocol_path: str | None = None, pra
     def index():
         return FileResponse(STATIC / "index.html")
 
-    @app.post("/api/practice/start")
+    @app.get("/api/today")
+    def today():
+        return call(engine.today_state)
+
+    @app.post("/api/session/start")
     def start(req: StartRequest):
-        sid = call(engine.start_session, mode="practice", region_ids=[practice_region], client_info=req.client_info)
+        regions = [practice_region] if req.mode == "practice" else None
+        sid = call(engine.start_session, mode=req.mode, region_ids=regions, client_info=req.client_info)
         return {"session_id": sid, "background_rgb": engine.background_rgb(protocol)}
+
+    @app.post("/api/session/{session_id}/pause")
+    def pause(session_id: str):
+        with lock:
+            try:
+                return engine.pause_session(conn, session_id)
+            except engine.EngineError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/session/{session_id}/resume")
+    def resume(session_id: str):
+        return call(engine.resume_session, session_id)
 
     @app.post("/api/session/{session_id}/next")
     def next_trial(session_id: str):

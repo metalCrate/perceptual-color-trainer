@@ -29,3 +29,5 @@ button:disabled { opacity: 0.5; cursor: default; }
 body.running #panel { display: none; }
 body.running { cursor: none; }
 body.running.responding { cursor: default; }
+.buttons { display: flex; gap: 12px; flex-wrap: wrap; }
+button[hidden] { display: none; }

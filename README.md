@@ -26,7 +26,7 @@ Tests: `.venv\Scripts\python.exe -m pytest -q`
 
 | Path | Role |
 | --- | --- |
-| `protocol/protocol_v1.json` | Registered parameters; its SHA-256 is stored on every session |
+| `protocol/protocol.json` | Registered parameters; its SHA-256 is stored on every session |
 | `ctrainer/color.py` | CIELAB/D65/sRGB/CIEDE2000 (ported from ColorTrainingV2) |
 | `ctrainer/deviant.py` | Finds the deviant at a requested dE00 along one axis (ported) |
 | `ctrainer/dither.py` | 16x16 shared Bayer tile, linear-light split, achieved colour from pixels |

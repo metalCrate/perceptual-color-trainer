@@ -13,14 +13,19 @@
   </main>
 
   <section id="panel">
-    <h1>Practice: colour discrimination</h1>
+    <h1>Colour discrimination</h1>
     <p>You will see a <strong>reference</strong> patch, then two patches one after the other (interval 1 and interval 2).
       One of the two differs slightly from the reference. Press <kbd>1</kbd> or <kbd>2</kbd> to say which one differed.
       If you are unsure, guess.</p>
-    <p>Keep your eyes on the centre. Do not switch windows during a trial. Press <kbd>Esc</kbd> to stop at any time.</p>
-    <p class="note">This is a practice run on a colour that is not part of the experiment. Nothing here counts as data.</p>
+    <p>Keep your eyes on the centre. Do not switch windows during a trial. Press <kbd>Esc</kbd> to pause.
+      Long sessions are split into parts of up to 15 minutes with a break between them.</p>
+    <p id="today" role="status"></p>
     <p id="env"></p>
-    <button id="start" type="button">Start practice</button>
+    <div class="buttons">
+      <button id="start" type="button" hidden>Start today's session</button>
+      <button id="practice" type="button">Practice</button>
+    </div>
+    <p class="note">Practice uses a colour that is not part of the experiment and is never analysed.</p>
     <p id="message" role="status"></p>
   </section>
 

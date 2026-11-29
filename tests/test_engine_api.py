@@ -74,7 +74,7 @@ def run_to_end(c, sid, rng, max_trials=200):
 
 
 def test_full_practice_staircase_end_to_end(client):
-    sid = client.post("/api/practice/start", json={}).json()["session_id"]
+    sid = client.post("/api/session/start", json={}).json()["session_id"]
     done = run_to_end(client, sid, random.Random(3))
     assert done["reason"] == "completed"
     conn = client.conn
@@ -93,14 +93,14 @@ def test_full_practice_staircase_end_to_end(client):
 
 
 def test_spec_reveals_nothing_about_the_condition(client):
-    sid = client.post("/api/practice/start", json={}).json()["session_id"]
+    sid = client.post("/api/session/start", json={}).json()["session_id"]
     spec = client.post(f"/api/session/{sid}/next").json()
     assert not FORBIDDEN & set(spec)
     assert "P1" not in json.dumps(spec)
 
 
 def test_duplicate_response_is_answered_from_store_and_scored_once(client):
-    sid = client.post("/api/practice/start", json={}).json()["session_id"]
+    sid = client.post("/api/session/start", json={}).json()["session_id"]
     spec = client.post(f"/api/session/{sid}/next").json()
     rep = browser_report(spec, 1)
     a = client.post(f"/api/trial/{spec['trial_id']}/response", json=rep).json()
@@ -119,7 +119,7 @@ def test_duplicate_response_is_answered_from_store_and_scored_once(client):
     ({"capture": {"reference": "0" * 64, "interval_1": "0", "interval_2": "0", "alpha_ok": True}}, "capture_mismatch"),
 ])
 def test_invalid_trials_never_move_the_staircase(client, override, reason):
-    sid = client.post("/api/practice/start", json={}).json()["session_id"]
+    sid = client.post("/api/session/start", json={}).json()["session_id"]
     spec = client.post(f"/api/session/{sid}/next").json()
     out = client.post(f"/api/trial/{spec['trial_id']}/response", json=browser_report(spec, 1, override)).json()
     assert out["status"] == "invalid" and out["feedback"] is None
@@ -132,7 +132,7 @@ def test_invalid_trials_never_move_the_staircase(client, override, reason):
 
 
 def test_anchors_are_one_in_ten_and_never_update_the_staircase(client):
-    sid = client.post("/api/practice/start", json={}).json()["session_id"]
+    sid = client.post("/api/session/start", json={}).json()["session_id"]
     run_to_end(client, sid, random.Random(5))
     rows = client.conn.execute("SELECT * FROM trials WHERE session_id = ? ORDER BY seq", (sid,)).fetchall()
     anchors = [r for r in rows if r["is_anchor"]]
@@ -145,7 +145,7 @@ def test_anchors_are_one_in_ten_and_never_update_the_staircase(client):
 def test_pending_trial_survives_restart(tmp_path):
     db = str(tmp_path / "r.db")
     with TestClient(create_app(db_path=db)) as c1:
-        sid = c1.post("/api/practice/start", json={}).json()["session_id"]
+        sid = c1.post("/api/session/start", json={}).json()["session_id"]
         spec1 = c1.post(f"/api/session/{sid}/next").json()
     with TestClient(create_app(db_path=db)) as c2:
         spec2 = c2.post(f"/api/session/{sid}/next").json()
@@ -154,27 +154,33 @@ def test_pending_trial_survives_restart(tmp_path):
 
 
 def test_only_one_active_session(client):
-    client.post("/api/practice/start", json={})
-    r = client.post("/api/practice/start", json={})
+    client.post("/api/session/start", json={})
+    r = client.post("/api/session/start", json={})
     assert r.status_code == 409
 
 
-def test_registered_modes_are_not_available_yet(tmp_path):
+def test_registered_session_needs_an_assignment(tmp_path):
     conn = store.connect(tmp_path / "x.db", create=True)
     with pytest.raises(engine.EngineError):
-        engine.start_session(conn, P, mode="baseline", region_ids=["H1"])
+        engine.start_session(conn, P, mode="registered")
 
 
-def test_time_limit_stops_new_trials(client, monkeypatch):
-    sid = client.post("/api/practice/start", json={}).json()["session_id"]
+def test_practice_cannot_use_registered_regions(tmp_path):
+    conn = store.connect(tmp_path / "x.db", create=True)
+    with pytest.raises(engine.EngineError):
+        engine.start_session(conn, P, mode="practice", region_ids=["H1"])
+
+
+def test_part_time_limit_pauses(client, monkeypatch):
+    sid = client.post("/api/session/start", json={}).json()["session_id"]
     real = engine._clock
     monkeypatch.setattr(engine, "_clock", lambda: real() + timedelta(seconds=901))
     out = client.post(f"/api/session/{sid}/next").json()
-    assert out == {**out, "type": "done", "reason": "time_limit"}
+    assert out["type"] == "pause" and out["reason"] == "time"
 
 
 def test_committed_trials_are_immutable_and_undeletable(client):
-    sid = client.post("/api/practice/start", json={}).json()["session_id"]
+    sid = client.post("/api/session/start", json={}).json()["session_id"]
     spec = client.post(f"/api/session/{sid}/next").json()
     client.post(f"/api/trial/{spec['trial_id']}/response", json=browser_report(spec, 1))
     with pytest.raises(sqlite3.DatabaseError):
@@ -189,7 +195,7 @@ def test_missing_database_is_not_created_by_researcher_tools(tmp_path):
 
 
 def test_extra_request_fields_are_rejected(client):
-    sid = client.post("/api/practice/start", json={}).json()["session_id"]
+    sid = client.post("/api/session/start", json={}).json()["session_id"]
     spec = client.post(f"/api/session/{sid}/next").json()
     r = client.post(f"/api/trial/{spec['trial_id']}/response", json={**browser_report(spec, 1), "correct": True})
     assert r.status_code == 422
