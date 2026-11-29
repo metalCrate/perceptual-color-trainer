@@ -315,7 +315,7 @@
     {
       "id": "A7",
       "date": "2026-11-29",
-      "text": "PROPOSED, pending research-lead decision: the study day rolls over at 04:00 local time instead of midnight (session.day_rollover_hour). Prompted by a Day-1 baseline session closed at 00:00 after two parts. Applies from the day the update is installed; earlier sessions keep their recorded dates."
+      "text": "Study day rolls over at 04:00 local time instead of midnight (session.day_rollover_hour), chosen by the research lead after a Day-1 baseline session was closed at 00:00 after two parts. Applies from the day the update is installed; earlier sessions keep their recorded dates."
     }
   ],
   "measurement": {

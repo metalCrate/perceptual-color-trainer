@@ -213,7 +213,9 @@ def _close_stale(conn, today: date) -> None:
     """End sessions from earlier days that were left open."""
     for s in conn.execute("SELECT * FROM sessions WHERE status = 'active' AND device_id = ?",
                           (store.device_id(conn),)).fetchall():
-        if s["local_date"] != today.isoformat():
+        # Strictly earlier: a session dated by the old midnight rule can be "ahead" of
+        # today's 04:00 study day right after the update, and must not be closed.
+        if s["local_date"] < today.isoformat():
             _end_session_locked(conn, s["id"], "day_over")
 
 

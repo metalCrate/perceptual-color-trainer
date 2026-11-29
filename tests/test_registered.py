@@ -320,3 +320,15 @@ def test_study_day_rolls_over_at_4am_not_midnight(env):
     clock.t = datetime(2026, 12, 2, 4, 1, tzinfo=timezone.utc)
     st = engine.today_state(conn, P)
     assert st["state"] == "ready" and st["day"] == 2
+
+
+def test_session_dated_by_midnight_rule_survives_the_update(env):
+    """Started at 00:10 under the old rule (dated the new day); the 04:00 rule must not close it."""
+    conn, clock = env
+    engine.create_assignment(conn, P)
+    clock.t = datetime(2026, 12, 2, 0, 10, tzinfo=timezone.utc)
+    sid = engine.start_session(conn, P)
+    conn.execute("UPDATE sessions SET local_date = '2026-12-02' WHERE id = ?", (sid,))  # old-rule date
+    clock.advance(minutes=1)
+    assert engine.today_state(conn, P)["state"] in ("running", "paused")
+    assert conn.execute("SELECT status FROM sessions WHERE id = ?", (sid,)).fetchone()[0] == "active"
