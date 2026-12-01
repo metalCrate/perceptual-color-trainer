@@ -235,3 +235,22 @@ def test_summary_endpoint(tmp_path):
         assert spec["progress"] == 0
         s = c.get(f"/api/session/{sid}/summary").json()
         assert s["mode"] == "practice" and "performance" not in s
+
+
+@pytest.mark.parametrize("picker, status, stored", [(None, "valid", "sliders"), ("sliders", "valid", "sliders"),
+                                                    ("wheel", "valid", "wheel"), ("brush", "invalid", None)])
+def test_matching_records_which_picker_was_used(env, picker, status, stored):
+    conn, clock = env
+    rng = random.Random(11)
+    sid = engine.start_session(conn, P, mode="practice", practice_task="matching")
+    spec = engine.next_trial(conn, P, sid)
+    rep = task_report(conn, spec, rng)
+    if picker:
+        rep["response"]["picker"] = picker
+    out = engine.submit_response(conn, P, spec["trial_id"], rep)
+    assert out["status"] == status
+    row = conn.execute("SELECT score, invalid_reason FROM task_trials WHERE id = ?", (spec["trial_id"],)).fetchone()
+    if stored:
+        assert json.loads(row["score"])["picker"] == stored
+    else:
+        assert row["invalid_reason"] == "bad_response"

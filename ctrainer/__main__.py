@@ -156,7 +156,7 @@ def cmd_export(args) -> None:
 # Score keys that carry no colour identity. Colours are blanked by default:
 # across many trials the colours a task never shows would outline the holdouts.
 _TASK_SAFE_KEYS = {"error_de00", "d_lstar", "d_cstar", "d_hue_deg", "context", "error_deg", "set_size",
-                   "delay_ms", "correct", "duration_ms", "rt_ms", "axis", "achieved_de00"}
+                   "delay_ms", "correct", "duration_ms", "rt_ms", "axis", "achieved_de00", "picker"}
 
 
 def _export_tasks(conn, args) -> None:

@@ -99,33 +99,249 @@ async function showFeedback(text, ms) {
   promptEl.textContent = "";
 }
 
+// ---- matching preferences (per device, never sent except as response.picker)
+const PREFS_KEY = "ctrainer_matching_prefs";
+function loadMatchingPrefs() {
+  let p = {};
+  try { p = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") || {}; } catch (e) { p = {}; }
+  return { picker: p.picker === "wheel" ? "wheel" : "sliders", size: p.size === "large" ? "large" : "normal" };
+}
+function saveMatchingPrefs(p) {
+  try { localStorage.setItem(PREFS_KEY, JSON.stringify(p)); } catch (e) { /* private window: keep defaults */ }
+}
+(function wirePrefs() {
+  const picker = document.getElementById("prefpicker"), size = document.getElementById("prefsize");
+  if (!picker || !size) return;
+  const p = loadMatchingPrefs();
+  picker.value = p.picker; size.value = p.size;
+  const save = () => saveMatchingPrefs({ picker: picker.value, size: size.value });
+  picker.onchange = save; size.onchange = save;
+})();
+
+// ---- HSV <-> 8-bit sRGB (gamma-encoded, like most paint programs)
+function rgbToHsv(rgb) {
+  const [r, g, b] = rgb.map((v) => v / 255);
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  let h = 0;
+  if (d > 0) {
+    if (mx === r) h = ((g - b) / d) % 6;
+    else if (mx === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h = (h * 60 + 360) % 360;
+  }
+  return [h, mx > 0 ? d / mx : 0, mx];
+}
+function hsvToRgbF(h, s, v) {
+  const f = (n) => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); };
+  return [f(5), f(3), f(1)];
+}
+const hsvToRgb = (h, s, v) => hsvToRgbF(h, s, v).map((x) => Math.round(Math.min(1, Math.max(0, x)) * 255));
+
+// Hue ring with a rotating saturation/value triangle (as in Krita and GIMP).
+// Drag on the ring for hue, inside the triangle for saturation and value.
+// Hold Shift while dragging for 4x finer movement. With the picker focused,
+// arrow keys nudge hue (left/right) and value (up/down); Shift+up/down nudges
+// saturation.
+function makeWheelPicker(container, startRgb, cssSize, onChange) {
+  const dpr = window.devicePixelRatio || 1;
+  const D = Math.round(cssSize * dpr), c = D / 2;
+  const R = c - 2 * dpr, ringW = Math.round(D * 0.085), rInner = R - ringW, triR = rInner - 6 * dpr;
+  const cv = document.createElement("canvas");
+  cv.width = D; cv.height = D;
+  cv.style.width = `${D / dpr}px`; cv.style.height = `${D / dpr}px`;
+  cv.className = "wheelpicker"; cv.tabIndex = 0;
+  cv.setAttribute("aria-label", "hue ring and saturation-value triangle");
+  container.appendChild(cv);
+  const ctx = cv.getContext("2d", { colorSpace: "srgb" });
+  let [h, s, v] = rgbToHsv(startRgb);
+
+  // Screen angle (radians, y up) of a hue: red on the left, then yellow, green
+  // over the top, like the reference layout.
+  const angOf = (hue) => ((180 - hue) * Math.PI) / 180;
+  const pt = (a, r) => [c + r * Math.cos(a), c - r * Math.sin(a)];
+  const verts = () => {
+    const a = angOf(h);
+    return { H: pt(a, triR), W: pt(a - (2 * Math.PI) / 3, triR), K: pt(a + (2 * Math.PI) / 3, triR) };
+  };
+  const bary = (p, { H, W, K }) => {
+    const det = (W[1] - K[1]) * (H[0] - K[0]) + (K[0] - W[0]) * (H[1] - K[1]);
+    const wh = ((W[1] - K[1]) * (p[0] - K[0]) + (K[0] - W[0]) * (p[1] - K[1])) / det;
+    const ww = ((K[1] - H[1]) * (p[0] - K[0]) + (H[0] - K[0]) * (p[1] - K[1])) / det;
+    return [wh, ww, 1 - wh - ww];
+  };
+
+  // Ring pixels never change: render once.
+  const ring = document.createElement("canvas");
+  ring.width = D; ring.height = D;
+  {
+    const rc = ring.getContext("2d");
+    const img = rc.createImageData(D, D);
+    for (let y = 0; y < D; y++) for (let x = 0; x < D; x++) {
+      const dx = x + 0.5 - c, dy = c - (y + 0.5), r = Math.hypot(dx, dy);
+      if (r < rInner || r > R) continue;
+      const hue = ((180 - (Math.atan2(dy, dx) * 180) / Math.PI) % 360 + 360) % 360;
+      const rgb = hsvToRgb(hue, 1, 1), i = 4 * (y * D + x);
+      img.data[i] = rgb[0]; img.data[i + 1] = rgb[1]; img.data[i + 2] = rgb[2];
+      img.data[i + 3] = Math.round(255 * Math.min(1, R - r, r - rInner));  // soft edge
+    }
+    rc.putImageData(img, 0, 0);
+  }
+  const tri = document.createElement("canvas");
+  tri.width = D; tri.height = D;
+  let triHue = null;
+  const renderTriangle = () => {
+    const tc = tri.getContext("2d");
+    const img = tc.createImageData(D, D);
+    const V = verts(), pure = hsvToRgbF(h, 1, 1);
+    const x0 = Math.floor(Math.min(V.H[0], V.W[0], V.K[0])), x1 = Math.ceil(Math.max(V.H[0], V.W[0], V.K[0]));
+    const y0 = Math.floor(Math.min(V.H[1], V.W[1], V.K[1])), y1 = Math.ceil(Math.max(V.H[1], V.W[1], V.K[1]));
+    for (let y = Math.max(0, y0); y < Math.min(D, y1); y++) for (let x = Math.max(0, x0); x < Math.min(D, x1); x++) {
+      const [wh, ww, wk] = bary([x + 0.5, y + 0.5], V);
+      if (wh < -0.01 || ww < -0.01 || wk < -0.01) continue;
+      const a = Math.max(0, wh), b = Math.max(0, ww), i = 4 * (y * D + x);
+      for (let k = 0; k < 3; k++) img.data[i + k] = Math.round(Math.min(1, a * pure[k] + b) * 255);
+      img.data[i + 3] = 255;
+    }
+    tc.putImageData(img, 0, 0);
+    triHue = h;
+  };
+  const rgb = () => hsvToRgb(h, s, v);
+  const draw = () => {
+    if (triHue !== h) renderTriangle();
+    ctx.clearRect(0, 0, D, D);
+    ctx.drawImage(ring, 0, 0);
+    ctx.drawImage(tri, 0, 0);
+    // Hue marker: a short bar across the ring.
+    const a = angOf(h), [ax, ay] = pt(a, rInner - 2 * dpr), [bx, by] = pt(a, R + 1 * dpr);
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "rgb(20, 20, 20)"; ctx.lineWidth = 5 * dpr;
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+    ctx.strokeStyle = "rgb(235, 235, 235)"; ctx.lineWidth = 2 * dpr;
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+    // SV marker: small ring at the current point.
+    const V = verts(), wh = s * v, ww = v - s * v, wk = 1 - v;
+    const px = wh * V.H[0] + ww * V.W[0] + wk * V.K[0], py = wh * V.H[1] + ww * V.W[1] + wk * V.K[1];
+    ctx.lineWidth = 1.5 * dpr;
+    ctx.strokeStyle = "rgb(20, 20, 20)";
+    ctx.beginPath(); ctx.arc(px, py, 6 * dpr, 0, 2 * Math.PI); ctx.stroke();
+    ctx.strokeStyle = "rgb(235, 235, 235)";
+    ctx.beginPath(); ctx.arc(px, py, 4.5 * dpr, 0, 2 * Math.PI); ctx.stroke();
+  };
+  const changed = () => { draw(); onChange(rgb()); };
+
+  // Nearest point inside the triangle, as (s, v).
+  const setSV = (p) => {
+    const V = verts();
+    let [wh, ww, wk] = bary(p, V);
+    if (wh < 0 || ww < 0 || wk < 0) {
+      const seg = (A, B) => {
+        const ex = B[0] - A[0], ey = B[1] - A[1];
+        const t = Math.max(0, Math.min(1, ((p[0] - A[0]) * ex + (p[1] - A[1]) * ey) / (ex * ex + ey * ey)));
+        return [A[0] + t * ex, A[1] + t * ey];
+      };
+      let best = null, bd = Infinity;
+      for (const q of [seg(V.H, V.W), seg(V.W, V.K), seg(V.K, V.H)]) {
+        const d = Math.hypot(q[0] - p[0], q[1] - p[1]);
+        if (d < bd) { bd = d; best = q; }
+      }
+      [wh, ww, wk] = bary(best, V).map((w) => Math.max(0, w));
+      const sum = wh + ww + wk; wh /= sum; ww /= sum;
+    }
+    v = Math.min(1, Math.max(0, wh + ww));
+    s = v > 0 ? Math.min(1, Math.max(0, wh / v)) : s;
+  };
+  const setHue = (p) => {
+    h = ((180 - (Math.atan2(c - p[1], p[0] - c) * 180) / Math.PI) % 360 + 360) % 360;
+  };
+
+  let mode = null, last = null, virt = null;
+  const local = (e) => {
+    const r = cv.getBoundingClientRect();
+    return [((e.clientX - r.left) / r.width) * D, ((e.clientY - r.top) / r.height) * D];
+  };
+  cv.addEventListener("pointerdown", (e) => {
+    const p = local(e), r = Math.hypot(p[0] - c, p[1] - c);
+    if (r > R + 8 * dpr) return;
+    mode = r >= rInner - 4 * dpr ? "hue" : "sv";
+    last = p; virt = p.slice();
+    cv.setPointerCapture(e.pointerId);
+    cv.focus();
+    if (mode === "hue") setHue(virt); else setSV(virt);
+    changed();
+    e.preventDefault();
+  });
+  cv.addEventListener("pointermove", (e) => {
+    if (!mode) return;
+    const p = local(e), k = e.shiftKey ? 0.25 : 1;
+    virt = [virt[0] + k * (p[0] - last[0]), virt[1] + k * (p[1] - last[1])];
+    last = p;
+    if (mode === "hue") setHue(virt); else setSV(virt);
+    changed();
+  });
+  const up = () => { mode = null; };
+  cv.addEventListener("pointerup", up);
+  cv.addEventListener("pointercancel", up);
+  cv.addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: -0.5, ArrowRight: 0.5, ArrowUp: 1, ArrowDown: -1 }[e.key];
+    if (step === undefined) return;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") h = (h + step + 360) % 360;
+    else if (e.shiftKey) s = Math.min(1, Math.max(0, s + step * 0.005));
+    else v = Math.min(1, Math.max(0, v + step * 0.005));
+    changed();
+    e.preventDefault();
+  });
+  draw();
+  return { rgb, canvas: cv };
+}
+
 // ---- 1. matching by adjustment
 async function runMatching(spec) {
   const S = spec.surround_px, P = spec.patch_px, gap = 48;
   sizeTaskCanvas(2 * S + gap, S);
   const tx = (S - P) / 2, ty = (S - P) / 2, mx = S + gap + (S - P) / 2;
-  const lch = spec.start_lch.slice();
-  let matchRgb = null;
+  const prefs = loadMatchingPrefs();
+  const large = prefs.size === "large";
+  let matchRgb = null, inGamut = true;
   const draw = () => {
     tClear();
     if (spec.surround_rgb) tRect(0, 0, S, S, spec.surround_rgb);
     else frameRect(tx, ty, P, P);
     tRect(tx, ty, P, P, spec.target_rgb);
     frameRect(mx, ty, P, P);
-    const { rgb, inGamut } = lchToRgb(lch[0], lch[1], lch[2]);
-    matchRgb = rgb;
-    tRect(mx, ty, P, P, rgb);
+    tRect(mx, ty, P, P, matchRgb);
     gamutEl.textContent = inGamut ? "" : "Outside the display range: shown clipped.";
   };
-  taskControls.innerHTML = `
-    <label>Lightness <input id="mL" type="range" min="0" max="100" step="0.5"></label>
-    <label>Chroma <input id="mC" type="range" min="0" max="60" step="0.5"></label>
-    <label>Hue <input id="mH" type="range" min="0" max="360" step="1"></label>
-    <span id="gamut" class="note"></span>
-    <button id="mDone" type="button">Done (Enter)</button>`;
-  const gamutEl = document.getElementById("gamut");
-  const inputs = ["mL", "mC", "mH"].map((id) => document.getElementById(id));
-  inputs.forEach((el, i) => { el.value = lch[i]; el.oninput = () => { lch[i] = parseFloat(el.value); draw(); }; });
+  taskControls.classList.toggle("large", large);
+  let gamutEl;
+  if (prefs.picker === "wheel") {
+    taskControls.innerHTML = `
+      <div class="wheelwrap"></div>
+      <div class="wheelside">
+        <span class="note">Drag the ring for hue and inside the triangle for saturation and brightness.
+          Hold <kbd>Shift</kbd> while dragging for finer steps. Arrow keys nudge hue and brightness; <kbd>Shift</kbd>+up/down nudges saturation.</span>
+        <span id="gamut" class="note"></span>
+        <button id="mDone" type="button">Done (Enter)</button>
+      </div>`;
+    gamutEl = document.getElementById("gamut");
+    const start = lchToRgb(spec.start_lch[0], spec.start_lch[1], spec.start_lch[2]).rgb;
+    const picker = makeWheelPicker(taskControls.querySelector(".wheelwrap"), start, large ? 440 : 300,
+      (rgb) => { matchRgb = rgb; draw(); });
+    matchRgb = picker.rgb();
+    setTimeout(() => picker.canvas.focus(), 0);
+  } else {
+    const lch = spec.start_lch.slice();
+    taskControls.innerHTML = `
+      <label>Lightness <input id="mL" type="range" min="0" max="100" step="0.1"></label>
+      <label>Chroma <input id="mC" type="range" min="0" max="60" step="0.1"></label>
+      <label>Hue <input id="mH" type="range" min="0" max="360" step="0.2"></label>
+      <span id="gamut" class="note"></span>
+      <button id="mDone" type="button">Done (Enter)</button>`;
+    gamutEl = document.getElementById("gamut");
+    const fromLch = () => { ({ rgb: matchRgb, inGamut } = lchToRgb(lch[0], lch[1], lch[2])); };
+    const inputs = ["mL", "mC", "mH"].map((id) => document.getElementById(id));
+    inputs.forEach((el, i) => { el.value = lch[i]; el.oninput = () => { lch[i] = parseFloat(el.value); fromLch(); draw(); }; });
+    fromLch();
+  }
   focusLost = !document.hasFocus();
   body.classList.add("responding");
   taskControls.hidden = false;
@@ -135,18 +351,19 @@ async function runMatching(spec) {
     const done = () => {
       const capture = { target: readPixel(tx + P / 2, ty + P / 2), match: readPixel(mx + P / 2, ty + P / 2) };
       if (spec.surround_rgb) capture.surround = readPixel(4, 4);
-      finish({ rgb: matchRgb.slice(), capture });
+      finish({ rgb: matchRgb.slice(), picker: prefs.picker, capture });
     };
     document.getElementById("mDone").onclick = done;
-    const onKey = (e) => { if (e.key === "Enter") done(); };
+    const onKey = (e) => { if (e.key === "Enter") { e.preventDefault(); done(); } };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
   taskControls.hidden = true;
+  taskControls.innerHTML = "";
   body.classList.remove("responding");
   promptEl.textContent = "";
   const capture = response ? response.capture : {};
-  const result = await report(spec, response ? { rgb: response.rgb } : null, rt, {}, capture);
+  const result = await report(spec, response ? { rgb: response.rgb, picker: response.picker } : null, rt, {}, capture);
   if (result.feedback) {
     tRect(mx, ty, P / 2, P, spec.target_rgb);  // left half of the match shows the target
     await showFeedback(`Error ${result.feedback.error_de00} ΔE00 (left half of the right patch now shows the target).`,
@@ -248,9 +465,19 @@ async function runSpeeded(spec) {
     } },
     { name: "mask", ms: spec.mask_ms, draw: mask },
   ]);
+  // Response screen: numbered outlines in the four places (1 2 on top, 3 4 below).
   tClear();
+  tctx.strokeStyle = "rgb(60, 60, 60)"; tctx.lineWidth = 2;
+  tctx.fillStyle = "rgb(40, 40, 40)";
+  tctx.font = `${Math.round(P * 0.4)}px system-ui, sans-serif`;
+  tctx.textAlign = "center"; tctx.textBaseline = "middle";
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = xy(i);
+    tctx.strokeRect(x + 1, y + 1, P - 2, P - 2);
+    tctx.fillText(String(i + 1), x + P / 2, y + P / 2);
+  }
   const t0 = performance.now();
-  promptEl.textContent = "Which one was different? 1 2 / 3 4";
+  promptEl.textContent = "Which one was different? Press its number or click it.";
   body.classList.add("responding");
   const { response } = await withTimeout(spec.timeout_ms, (finish) => {
     const onKey = (e) => { if (["1", "2", "3", "4"].includes(e.key)) finish({ position: Number(e.key) }); };
@@ -275,7 +502,8 @@ async function runSpeeded(spec) {
 const TASK_TITLES = {
   matching: "Colour matching: adjust the right patch to match the left one. Take your time.",
   delayed: "Colour memory: remember the colours, then click the one that was in the outlined place.",
-  speeded: "Quick search: four patches flash briefly; press 1-4 for the one that differs.",
+  speeded: "Quick search: four patches flash briefly; then press the number of the one that differed, or click its place.\n"
+    + "1 = top left, 2 = top right, 3 = bottom left, 4 = bottom right.",
 };
 let lastTask = null;
 

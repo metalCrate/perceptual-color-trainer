@@ -40,7 +40,25 @@
     <p id="message" role="status"></p>
     <p id="stats" class="note"></p>
 
-    <details id="syncpanel">
+    <details id="prefspanel" class="panelsection">
+      <summary>Preferences</summary>
+      <label>Colour matching control
+        <select id="prefpicker">
+          <option value="sliders">Sliders (lightness, chroma, hue)</option>
+          <option value="wheel">Hue ring and triangle</option>
+        </select>
+      </label>
+      <label>Control size
+        <select id="prefsize">
+          <option value="normal">Normal</option>
+          <option value="large">Large (finer adjustment)</option>
+        </select>
+      </label>
+      <p class="note">Saved on this computer. Each matching response records which control was used.
+        Use the same control for baseline and both checkpoints so their errors stay comparable.</p>
+    </details>
+
+    <details id="syncpanel" class="panelsection">
       <summary>Devices and sync</summary>
       <p class="note">To use more than one computer, choose a folder that your cloud service already syncs
         (OneDrive, Dropbox, Google Drive) on each of them. Each computer writes its own file there and reads the

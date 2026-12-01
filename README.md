@@ -19,7 +19,10 @@ matching by adjustment, delayed estimation of hue, and speeded odd-one-out
 Open http://127.0.0.1:8010/ in Chrome or Edge at 100% zoom. The page offers
 today's session (baseline, training or checkpoint) and practice for each
 task. In discrimination press `1` or `2`; each task explains itself when it
-starts. `Esc` pauses. Long sessions run in parts of up to 15 minutes
+starts. **Preferences** on the page switches colour matching between
+L\*/C\*/h sliders and a hue ring with a saturation/value triangle, and
+makes either control larger; each matching response records which control
+was used (`picker` in the score). `Esc` pauses. Long sessions run in parts of up to 15 minutes
 with a break of at least a minute; an unfinished baseline continues the next
 day. Researcher commands (all default to `experiment.db`):
 
