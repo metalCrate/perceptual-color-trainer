@@ -374,8 +374,14 @@ async function refreshToday() {
   startBtn.onclick = () => begin("registered");
   if (t.state === "ready") {
     const label = { baseline: "baseline measurement", training: "training", checkpoint: "checkpoint measurement" }[t.phase];
-    todayEl.textContent = `Day ${t.day}: today's session is ${label}.`;
-    startBtn.textContent = "Start today's session";
+    if (t.topup) {
+      todayEl.textContent = `Day ${t.day}: today's session is done, but a task measurement ended without a result.` +
+        " A short extra session finishes it (a few minutes).";
+      startBtn.textContent = "Finish the measurement";
+    } else {
+      todayEl.textContent = `Day ${t.day}: today's session is ${label}.`;
+      startBtn.textContent = "Start today's session";
+    }
   } else if (t.state === "paused" || t.state === "running") {
     sessionId = t.session_id;
     currentMode = t.mode === "practice" ? "practice" : "registered";
