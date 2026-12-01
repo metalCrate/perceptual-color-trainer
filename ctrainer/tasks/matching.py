@@ -1,8 +1,9 @@
 """Colour matching by adjustment, isolated (neutral surround) or on a coloured surround.
 
 The target sits in the centre of a surround square on the left; the
-participant adjusts L*, C* and h of a patch on the neutral background on the
-right. Error = CIEDE2000 between the drawn target and the drawn match.
+participant adjusts a patch on the neutral background on the right, either
+with L*, C*, h sliders or with a hue ring and saturation/value triangle (a
+per-device preference; the response records which, as ``picker``). Error = CIEDE2000 between the drawn target and the drawn match.
 Contexts alternate in a balanced, shuffled order. No adaptive rule: the
 instrument stays fixed so errors are comparable across days.
 """
@@ -16,6 +17,8 @@ from ctrainer.protocol import lch_to_lab
 from ctrainer.tasks import TaskContext, common_reasons, lab_of, rgb_of
 
 NAME = "matching"
+# Response controls. Old responses carry no "picker" key and used the sliders.
+PICKERS = ("sliders", "wheel")
 
 
 def _cfg(protocol):
@@ -72,12 +75,16 @@ def score(ctx: TaskContext, stimulus: dict, report: dict):
         return reasons, {}, None
     if list((report.get("capture") or {}).get("match") or []) != rgb:
         return ["capture_mismatch"], {}, None
+    picker = resp.get("picker", "sliders")
+    if picker not in PICKERS:
+        return ["bad_response"], {}, None
     t = stimulus["target_lab"]
     m = lab_of(rgb)
     tc, mc = math.hypot(t[1], t[2]), math.hypot(m[1], m[2])
     dh = (math.degrees(math.atan2(m[2], m[1]) - math.atan2(t[2], t[1])) + 180) % 360 - 180
     s = {"error_de00": delta_e00(t, m), "match_lab": list(m), "match_rgb": rgb,
-         "d_lstar": m[0] - t[0], "d_cstar": mc - tc, "d_hue_deg": dh, "context": stimulus["context"]}
+         "d_lstar": m[0] - t[0], "d_cstar": mc - tc, "d_hue_deg": dh, "context": stimulus["context"],
+         "picker": picker}
     return [], s, {"error_de00": round(s["error_de00"], 1), "target_rgb": stimulus["target_rgb"]}
 
 
