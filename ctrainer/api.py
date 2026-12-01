@@ -1,7 +1,9 @@
 """FastAPI app: participant page plus a small JSON API.
 
 The participant API never returns region, axis, level, direction or any
-assignment role. Researcher views live in the CLI (``python -m ctrainer``).
+assignment role. Researcher views live in the CLI (``python -m ctrainer``). The results page
+(``/results``) shows training progress only; baseline and checkpoint results
+answer 423 Locked until ``unblind --confirm`` has been run.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from ctrainer import engine, store, sync
+from ctrainer import engine, results, store, sync
 from ctrainer.protocol import Protocol
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -222,6 +224,36 @@ def create_app(db_path: str | None = None, protocol_path: str | None = None, pra
                 return out
             except engine.EngineError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    # ---- results page. Training progress is open; measurements stay locked until unblinding.
+    @app.get("/results")
+    def results_page():
+        return FileResponse(STATIC / "results.html")
+
+    @app.get("/api/results/training")
+    def results_training():
+        with lock:
+            return results.training_progress(conn, protocol)
+
+    @app.get("/api/results/measurements")
+    def results_measurements():
+        with lock:
+            try:
+                return results.measurements(conn, protocol)
+            except results.Locked as exc:
+                raise HTTPException(status_code=423, detail=str(exc)) from exc
+
+    @app.get("/static/vendor/plotly.min.js")
+    def plotly_js():
+        # Served from the installed plotly package so the page works offline.
+        try:
+            import plotly
+        except ImportError as exc:
+            raise HTTPException(status_code=404, detail="plotly is not installed") from exc
+        path = Path(plotly.__file__).resolve().parent / "package_data" / "plotly.min.js"
+        if not path.exists():
+            raise HTTPException(status_code=404, detail="plotly.min.js not found")
+        return FileResponse(path, media_type="text/javascript")
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app

@@ -197,3 +197,28 @@ at 500 ms with 15% steps spent most of the run descending.
   only the unfinished task measurement.
 * Mouse input: clicking one of the four numbered boxes answers, as does
   pressing 1 to 4.
+
+## Results page
+
+Chosen by the research lead: show training progress during the study, keep
+measurements hidden until unblinding (`ctrainer/results.py`, `/results`).
+
+* **Training progress** (always available) uses only training sessions:
+  training staircase levels per trial and per day, training accuracy, and the
+  training blocks of matching, colour memory and quick search. Staircases are
+  labelled A-D in order of first use; no region id, axis, colour or role is
+  sent. The participant sees the trained colours anyway, so this reveals
+  nothing new about which regions are held out.
+* **Trend fits** are least-squares fits of log(value) = a + b·day, reported as
+  percent change per week with R²; descriptive only, not a registered analysis.
+* **Measurements** (baseline, Day 14, Day 28 Psi thresholds with 95%
+  intervals, each run's posterior-predictive psychometric function and its
+  data, trained-vs-holdout change per matched pair, transfer ratio =
+  holdout change / trained change, task measurements) answer 423 until an
+  `unblinded` event exists, i.e. after `unblind --confirm` on any device.
+  Checkpoints measure only the 8 assignment regions, so there is no
+  unassigned comparison group after baseline.
+* Charts use Plotly, served from the installed `plotly` Python package so the
+  page works offline. Each chart has a PNG download; the page can save all.
+* `scripts/simulate_study.py` runs a whole 28-day study with a simulated
+  observer into a fresh database for checking the page.
