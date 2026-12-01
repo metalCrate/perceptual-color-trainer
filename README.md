@@ -31,6 +31,27 @@ day. Researcher commands (all default to `experiment.db`):
     python -m ctrainer export --out trials.csv   # also writes trials_tasks.csv; colours blanked unless --include-regions
     python -m ctrainer unblind --confirm # prints roles; logged
 
+### Results page
+
+http://127.0.0.1:8010/results shows interactive charts (hover for values,
+zoom, camera icon or **Save all charts as PNG** for images):
+
+* **Training progress**, available during the study: the four training
+  staircases (labelled A-D; colours and regions are not named), daily
+  levels with exponential trend fits (change per week), training accuracy,
+  and the training blocks of matching, colour memory and quick search.
+* **Measurements**, locked (HTTP 423) until `unblind --confirm` has been run
+  after Day 28: baseline, Day 14 and Day 28 Psi thresholds per region with
+  95% intervals, each run's fitted psychometric function with its data,
+  trained versus held-out pairs (percent change from baseline and the
+  transfer ratio), and the task measurements.
+
+To try the page before real data exist, simulate a 28-day study into a
+separate database and serve it:
+
+    python scripts/simulate_study.py --db sim.db --skip-days 3
+    python -m ctrainer serve --db sim.db --port 8011
+
 ### More than one computer
 
 Install the app on each computer, then open **Devices and sync** on the page
@@ -69,6 +90,8 @@ Tests: `.venv\Scripts\python.exe -m pytest -q`
 | `ctrainer/api.py`, `ctrainer/static/` | Participant page and its JSON API |
 | `ctrainer/assignment.py` | Seeded holdout / matched-training assignment (amendment A1) |
 | `ctrainer/psi.py`, `scripts/compare_psi.py` | Psi method (baseline and checkpoint thresholds) and its simulated comparison with the staircase |
+| `ctrainer/results.py`, `static/results.*` | Results page: training progress (blind) and measurements (after unblinding) |
+| `scripts/simulate_study.py` | Simulated 28-day study into a fresh database, for checking the results page |
 | `ctrainer/tasks/` | Matching, delayed estimation and speeded search: trial design, scoring, summaries |
 | `ctrainer/__main__.py` | `serve`, `assign`, `verify`, `status`, `export`, `unblind` |
 
