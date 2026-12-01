@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Training results</title>
+  <link rel="stylesheet" href="/static/results.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>Results</h1>
+      <p class="sub" id="subtitle">Loading…</p>
+    </div>
+    <nav class="actions">
+      <a href="/">Back to training</a>
+      <button type="button" id="export">Save all charts as PNG</button>
+    </nav>
+  </header>
+
+  <div class="tabs" role="tablist">
+    <button role="tab" id="tab-training" aria-selected="true" aria-controls="view-training">Training progress</button>
+    <button role="tab" id="tab-measure" aria-selected="false" aria-controls="view-measure">Measurements</button>
+  </div>
+
+  <main>
+    <section id="view-training" role="tabpanel" aria-labelledby="tab-training">
+      <p class="note">Your training only: the four discrimination staircases (labelled A–D, colours not named) and the
+        training blocks of the three tasks. Baseline and checkpoint results stay hidden until the study ends.
+        Hover for values; dashed lines are exponential trend fits (hover one for its change per week).</p>
+      <div class="tiles" id="train-tiles"></div>
+
+      <h2>Discrimination</h2>
+      <div class="chart" id="c-staircase"></div>
+      <div class="chart" id="c-staircase-days"></div>
+      <div class="chart short" id="c-accuracy"></div>
+
+      <h2>Colour matching</h2>
+      <div class="chart" id="c-matching"></div>
+
+      <h2>Colour memory</h2>
+      <div class="chart short" id="c-delayed-err"></div>
+      <div class="chart short" id="c-delayed-level"></div>
+
+      <h2>Quick search</h2>
+      <div class="chart" id="c-speeded"></div>
+    </section>
+
+    <section id="view-measure" role="tabpanel" aria-labelledby="tab-measure" hidden>
+      <div id="locked" class="locked" hidden>
+        <h2>Locked until the study ends</h2>
+        <p>Baseline and checkpoint thresholds, the Psi fits and the comparison of trained and held-out colours are
+          hidden while the study runs, so that knowing them cannot change how you train or respond.</p>
+        <p>After Day 28 the researcher runs <code>python -m ctrainer unblind --confirm</code>; this page then shows
+          them.</p>
+      </div>
+      <div id="measure-content" hidden>
+        <div class="tiles" id="measure-tiles"></div>
+        <h2>Trained versus held-out colours</h2>
+        <div class="chart" id="c-pairs"></div>
+        <h2>Thresholds by region</h2>
+        <div class="chart tall" id="c-regions"></div>
+        <h2>Psi fits</h2>
+        <label class="pick">Region <select id="psi-region"></select></label>
+        <div class="chart" id="c-psi"></div>
+        <h2>Task measurements</h2>
+        <div class="grid3">
+          <div class="chart short" id="c-m-matching"></div>
+          <div class="chart short" id="c-m-delayed"></div>
+          <div class="chart short" id="c-m-speeded"></div>
+        </div>
+      </div>
+    </section>
+    <p id="error" class="error" role="alert" hidden></p>
+  </main>
+
+  <script src="/static/vendor/plotly.min.js"></script>
+  <script>window.Plotly || document.write('<script src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js"><\/script>')</script>
+  <script src="/static/results.js"></script>
+</body>
+</html>
