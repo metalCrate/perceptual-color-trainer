@@ -93,11 +93,8 @@ async function report(spec, response, rt, durations, capture) {
   });
 }
 
-async function showFeedback(text, ms) {
-  promptEl.textContent = text;
-  await sleep(ms);
-  promptEl.textContent = "";
-}
+// Fallback for feedback stored before the server sent a grade.
+function gradeOf(error, good, bad) { return error < good ? "good" : (error > bad ? "bad" : "ok"); }
 
 // ---- matching preferences (per device, never sent except as response.picker)
 const PREFS_KEY = "ctrainer_matching_prefs";
@@ -366,9 +363,8 @@ async function runMatching(spec) {
   const result = await report(spec, response ? { rgb: response.rgb, picker: response.picker } : null, rt, {}, capture);
   if (result.feedback) {
     tRect(mx, ty, P / 2, P, spec.target_rgb);  // left half of the match shows the target
-    await showFeedback(`Error ${result.feedback.error_de00} ΔE00 (left half of the right patch now shows the target).`,
-      spec.feedback_ms);
-  } else if (response === null) await showFeedback("Time is up", spec.feedback_ms);
+    await flashFeedback(result.feedback.grade || gradeOf(result.feedback.error_de00, 3, 6), spec.feedback_ms);
+  } else if (response === null) await flashFeedback("miss", spec.feedback_ms);
   tClear();
   await sleep(300);
 }
@@ -431,9 +427,23 @@ async function runDelayed(spec) {
   promptEl.textContent = "";
   const result = await report(spec, response, rt, durations, captured || {});
   if (result.feedback) {
-    const e = result.feedback.error_deg;
-    await showFeedback(`Off by ${Math.abs(e)}°`, spec.feedback_ms);
-  } else if (response === null) await showFeedback("Time is up", spec.feedback_ms);
+    // Show the answer in place: the cued square fills with the colour it had,
+    // a dark tick marks that hue on the wheel and a light tick marks the click.
+    const fb = result.feedback;
+    const cued = spec.items.find((it) => it.position === spec.cue_position);
+    if (cued) tRect(cx, cy, P, P, cued.rgb);
+    const tick = (hue, rgb, width) => {
+      const a = ((hue + spec.wheel_rotation_deg) * Math.PI) / 180;
+      tctx.strokeStyle = css(rgb); tctx.lineWidth = width;
+      tctx.beginPath();
+      tctx.moveTo(c + (wheelR - wheelW - 10) * Math.cos(a), c - (wheelR - wheelW - 10) * Math.sin(a));
+      tctx.lineTo(c + (wheelR + 10) * Math.cos(a), c - (wheelR + 10) * Math.sin(a));
+      tctx.stroke();
+    };
+    if (response) tick(response.hue_deg, [235, 235, 235], 2);
+    if (typeof fb.target_hue === "number") tick(fb.target_hue, [20, 20, 20], 4);
+    await flashFeedback(fb.grade || gradeOf(Math.abs(fb.error_deg), 20, 40), spec.feedback_ms);
+  } else if (response === null) await flashFeedback("miss", spec.feedback_ms);
   tClear();
   await sleep(300);
 }
@@ -494,8 +504,15 @@ async function runSpeeded(spec) {
   body.classList.remove("responding");
   promptEl.textContent = "";
   const result = await report(spec, response, rt, durations, captured);
-  if (result.feedback) await showFeedback(result.feedback.correct ? "Correct" : "Incorrect", spec.feedback_ms);
-  else if (response === null) await showFeedback("Too slow", spec.feedback_ms);
+  if (result.feedback) {
+    const odd = result.feedback.odd_position;
+    if (odd) {  // thick outline on the place that held the odd one
+      const [x, y] = xy(odd - 1);
+      tctx.strokeStyle = "rgb(20, 20, 20)"; tctx.lineWidth = 6;
+      tctx.strokeRect(x + 3, y + 3, P - 6, P - 6);
+    }
+    await flashFeedback(result.feedback.correct ? "good" : "bad", spec.feedback_ms);
+  } else if (response === null) await flashFeedback("miss", spec.feedback_ms);
   await sleep(300);
 }
 

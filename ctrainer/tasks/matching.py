@@ -14,7 +14,7 @@ import math
 
 from ctrainer.color import delta_e00
 from ctrainer.protocol import lch_to_lab
-from ctrainer.tasks import TaskContext, common_reasons, lab_of, rgb_of
+from ctrainer.tasks import TaskContext, common_reasons, grade, lab_of, rgb_of
 
 NAME = "matching"
 # Response controls. Old responses carry no "picker" key and used the sliders.
@@ -61,6 +61,11 @@ def make_trial(ctx: TaskContext):
     return stimulus, client
 
 
+# Colour-coded feedback bands, dE00: below the first is "good", above the
+# second is "bad", in between "ok". Presentation only; nothing is analysed by it.
+FEEDBACK_DE00 = (3.0, 6.0)
+
+
 def score(ctx: TaskContext, stimulus: dict, report: dict):
     cfg = _cfg(ctx.protocol)
     expected = {"target": stimulus["target_rgb"]}
@@ -85,7 +90,8 @@ def score(ctx: TaskContext, stimulus: dict, report: dict):
     s = {"error_de00": delta_e00(t, m), "match_lab": list(m), "match_rgb": rgb,
          "d_lstar": m[0] - t[0], "d_cstar": mc - tc, "d_hue_deg": dh, "context": stimulus["context"],
          "picker": picker}
-    return [], s, {"error_de00": round(s["error_de00"], 1), "target_rgb": stimulus["target_rgb"]}
+    return [], s, {"error_de00": round(s["error_de00"], 1), "target_rgb": stimulus["target_rgb"],
+                   "grade": grade(s["error_de00"], *FEEDBACK_DE00)}
 
 
 def summarize(protocol, role, trials) -> dict:

@@ -43,6 +43,18 @@ of the expected pixels, or alpha is not 255.
 
 * Background and blank screens: neutral L* = 50 (sRGB 119,119,119).
 * Inter-trial interval 500 ms; feedback display 500 ms.
+* Feedback is colour-coded, not written: a 12 px frame at the screen edge, lit
+  for at most 400 ms after the response (the rest of the feedback period and the
+  inter-trial interval are neutral grey). Green solid = correct or close, amber =
+  roughly right, red dashed = wrong or far, dark dotted = timeout. Grades also
+  differ in lightness against the L* = 50 background, so they do not rely on hue.
+  Bands: matching < 3 / > 6 dE00 (`FEEDBACK_DE00` in tasks/matching.py); colour
+  memory uses the training rule's 20 / 40 deg. Feedback only appears in training
+  and practice, never in measurement blocks, so the coloured frame cannot touch
+  baseline or checkpoint data. Matching also fills the left half of the match
+  with the target; colour memory fills the cued square with its colour and marks
+  the true hue (dark tick) and the click (light tick) on the wheel; quick search
+  outlines the odd one.
 * Practice region P1 = L* 30, C* 12, h 270 deg, hue axis, +1. Chosen far from
   all registered regions; still, keep practice short to limit exposure.
 * Anchors: 1 per 10 trials at 10 dE00, position within each group of 10 drawn
