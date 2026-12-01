@@ -49,8 +49,18 @@ def _clock() -> datetime:
     return datetime.now(timezone.utc)
 
 
+_ROLLOVER: dict[str, int] = {}
+
+
+def _rollover_hour() -> int:
+    if "h" not in _ROLLOVER:
+        _ROLLOVER["h"] = int(Protocol.load().raw["session"].get("day_rollover_hour", 0))
+    return _ROLLOVER["h"]
+
+
 def _today() -> date:
-    return _clock().astimezone().date()
+    """The study day: local date, rolling over at ``session.day_rollover_hour`` (04:00)."""
+    return (_clock().astimezone() - timedelta(hours=_rollover_hour())).date()
 
 
 def _parse(ts: str) -> datetime:
@@ -203,7 +213,9 @@ def _close_stale(conn, today: date) -> None:
     """End sessions from earlier days that were left open."""
     for s in conn.execute("SELECT * FROM sessions WHERE status = 'active' AND device_id = ?",
                           (store.device_id(conn),)).fetchall():
-        if s["local_date"] != today.isoformat():
+        # Strictly earlier: a session dated by the old midnight rule can be "ahead" of
+        # today's 04:00 study day right after the update, and must not be closed.
+        if s["local_date"] < today.isoformat():
             _end_session_locked(conn, s["id"], "day_over")
 
 

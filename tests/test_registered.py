@@ -299,3 +299,36 @@ def test_client_events_are_logged(env):
     assert conn.execute("SELECT COUNT(*) FROM events WHERE kind = 'client_page_closing'").fetchone()[0] == 1
     with pytest.raises(engine.EngineError):
         engine.log_client_event(conn, sid, "anything")
+
+
+def test_study_day_rolls_over_at_4am_not_midnight(env):
+    conn, clock = env
+    rng = random.Random(21)
+    engine.create_assignment(conn, P)
+    assert P.raw["session"]["day_rollover_hour"] == 4
+    clock.t = datetime(2026, 12, 1, 23, 58, tzinfo=timezone.utc)  # tests run in UTC
+    sid = engine.start_session(conn, P)
+    for _ in range(60):  # on past midnight
+        spec = engine.next_trial(conn, P, sid)
+        clock.advance(seconds=4)
+        engine.submit_response(conn, P, spec["trial_id"], browser_report(spec, answer(conn, spec, rng)))
+    assert engine.next_trial(conn, P, sid)["type"] == "trial"
+    assert conn.execute("SELECT status FROM sessions WHERE id = ?", (sid,)).fetchone()[0] == "active"
+    engine.end_session(conn, sid)
+    assert clock.t.hour == 0
+    assert engine.today_state(conn, P)["state"] == "done_today"   # still study day 1 after midnight
+    clock.t = datetime(2026, 12, 2, 4, 1, tzinfo=timezone.utc)
+    st = engine.today_state(conn, P)
+    assert st["state"] == "ready" and st["day"] == 2
+
+
+def test_session_dated_by_midnight_rule_survives_the_update(env):
+    """Started at 00:10 under the old rule (dated the new day); the 04:00 rule must not close it."""
+    conn, clock = env
+    engine.create_assignment(conn, P)
+    clock.t = datetime(2026, 12, 2, 0, 10, tzinfo=timezone.utc)
+    sid = engine.start_session(conn, P)
+    conn.execute("UPDATE sessions SET local_date = '2026-12-02' WHERE id = ?", (sid,))  # old-rule date
+    clock.advance(minutes=1)
+    assert engine.today_state(conn, P)["state"] in ("running", "paused")
+    assert conn.execute("SELECT status FROM sessions WHERE id = ?", (sid,)).fetchone()[0] == "active"
