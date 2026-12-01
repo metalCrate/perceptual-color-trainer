@@ -6,7 +6,7 @@ import pytest
 from ctrainer import engine
 from ctrainer.color import delta_e00
 from ctrainer.tasks import lab_of
-from tests.sim_tasks import SECONDS, task_report
+from tests.sim_tasks import SECONDS, stimulus, task_report
 from tests.test_engine_api import FORBIDDEN
 from tests.test_registered import P, answer, browser_report, env, run  # noqa: F401
 
@@ -254,3 +254,118 @@ def test_matching_records_which_picker_was_used(env, picker, status, stored):
         assert json.loads(row["score"])["picker"] == stored
     else:
         assert row["invalid_reason"] == "bad_response"
+
+
+# ------------------------------------------------------------ A8: speeded measurement to an estimate
+def _old_track(protocol, history):
+    """The rule before A8 (fixed steps, no resync), for the replay check."""
+    d = protocol.raw["tasks"]["speeded"]["duration"]
+    dur, run_, last, rev = float(d["start_ms"]), 0, 0, []
+    for _, s in history:
+        direction = 0
+        if s["correct"]:
+            run_ += 1
+            if run_ >= 2:
+                direction, run_ = -1, 0
+        else:
+            direction, run_ = 1, 0
+        if direction:
+            if last and direction != last:
+                rev.append(s["duration_ms"])
+            last = direction
+            dur = min(max(dur * (d["down"] if direction < 0 else d["up"]), d["min_ms"]), d["max_ms"])
+    return dur, rev
+
+
+def test_speeded_old_trials_replay_with_their_own_steps():
+    from ctrainer.tasks import speeded
+    rng = random.Random(5)
+    hist = [({}, {"correct": rng.random() < 0.75, "duration_ms": 100 + i}) for i in range(40)]
+    dur, rev = _old_track(P, hist)
+    tr = speeded.duration_track(P, hist)
+    assert tr["duration_ms"] == pytest.approx(dur) and tr["reversals"] == rev
+
+
+def test_speeded_fast_steps_until_first_reversal():
+    from ctrainer.tasks import speeded
+    d = P.raw["tasks"]["speeded"]["duration"]
+    hist, track = [], float(d["start_ms"])
+    for _ in range(4):  # 4 correct: two fast moves down
+        hist.append(({"track_ms": track}, {"correct": True, "duration_ms": track}))
+        track = speeded.duration_track(P, hist)["duration_ms"]
+    assert track == pytest.approx(d["start_ms"] * d["fast_down"] ** 2)
+    hist.append(({"track_ms": track}, {"correct": False, "duration_ms": track}))  # first reversal: normal steps
+    assert speeded.duration_track(P, hist)["duration_ms"] == pytest.approx(track * d["up"])
+
+
+def _speeded_measure_blocks(conn):
+    return conn.execute("SELECT * FROM task_blocks WHERE task = 'speeded' AND role = 'measure'"
+                        " AND status = 'finished' ORDER BY rowid").fetchall()
+
+
+def test_speeded_measurement_runs_to_an_estimate(env):
+    conn, clock = env
+    rng = random.Random(21)
+    engine.create_assignment(conn, P)
+    assert run(conn, clock, engine.start_session(conn, P), rng)["reason"] == "completed"
+    (b,) = _speeded_measure_blocks(conn)
+    res = json.loads(b["result"])
+    assert res["duration_threshold_ms"] is not None and res["n_reversals"] >= 8
+    assert 40 <= res["n_trials"] <= 80
+    assert engine._phase_done(conn, "baseline", P)
+
+
+def test_measurement_without_estimate_can_be_finished_the_same_day(env, monkeypatch):
+    from ctrainer.tasks import speeded
+    conn, clock = env
+    rng = random.Random(22)
+    engine.create_assignment(conn, P)
+    # Day 1 as run before A8: 40 trials, no early end, and too few reversals for an estimate.
+    with monkeypatch.context() as m:
+        m.setattr(speeded, "block_done", lambda *a: False)
+        m.setattr(speeded, "n_trials", lambda protocol, role: 40)
+        import tests.test_registered as tr
+
+        def always_right(conn_, spec, rng_, overrides=None):
+            rep = task_report(conn_, spec, rng_, overrides)
+            if spec["task"] == "speeded":
+                rep["response"] = {"position": stimulus(conn_, spec["trial_id"])["odd_position"]}
+            return rep
+        m.setattr(tr, "task_report", always_right)
+        sid = engine.start_session(conn, P)
+        assert run(conn, clock, sid, rng)["reason"] == "completed"
+    (old,) = _speeded_measure_blocks(conn)
+    old_res = json.loads(old["result"])
+    assert old_res["duration_threshold_ms"] is None and old_res["n_trials"] == 40
+    assert not engine._phase_done(conn, "baseline", P)
+    state = engine.today_state(conn, P)
+    assert state["state"] == "ready" and state["topup"] is True
+    sid2 = engine.start_session(conn, P)
+    assert [e["kind"] for e in conn.execute("SELECT kind FROM events WHERE session_id = ?", (sid2,))].count(
+        "measurement_topup") == 1
+    blocks = _task_rows(conn, sid2)
+    assert [b["task"] for b in blocks] == ["speeded"] and blocks[0]["n_trials"] == 40
+    assert not conn.execute("SELECT 1 FROM blocks WHERE session_id = ?", (sid2,)).fetchone()
+    # The continuation picks up from the last duration of day 1.
+    spec = engine.next_trial(conn, P, sid2)
+    hist = engine._task_history(conn, blocks[0])
+    assert len(hist) == 40
+    assert json.loads(conn.execute("SELECT controller_before FROM task_trials WHERE id = ?",
+                                   (spec["trial_id"],)).fetchone()[0])["history_n"] == 40
+    clock.advance(seconds=2)
+    engine.submit_response(conn, P, spec["trial_id"], task_report(conn, spec, rng))
+    assert run(conn, clock, sid2, rng)["reason"] == "completed"
+    new = _speeded_measure_blocks(conn)[-1]
+    res = json.loads(new["result"])
+    assert res["n_trials"] > 40 and (res["duration_threshold_ms"] is not None or res["n_trials"] == 80)
+    assert engine._phase_done(conn, "baseline", P)
+    assert engine.today_state(conn, P)["state"] == "done_today"
+    with pytest.raises(engine.EngineError):
+        engine.start_session(conn, P)
+
+
+def test_no_topup_when_measurements_are_complete(env):
+    conn, clock = env
+    engine.create_assignment(conn, P)
+    run(conn, clock, engine.start_session(conn, P), random.Random(23))
+    assert engine.today_state(conn, P)["state"] == "done_today"

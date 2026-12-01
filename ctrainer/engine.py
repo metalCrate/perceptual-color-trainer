@@ -181,10 +181,42 @@ def _phase_done(conn, phase: str, protocol: Protocol | None = None) -> bool:
         return False
     protocol = protocol or Protocol.load()
     for task in protocol.raw.get("tasks", {}).get("order", []):
-        if not conn.execute("SELECT 1 FROM task_blocks WHERE task = ? AND phase = ? AND role = 'measure'"
-                            " AND status = 'finished' LIMIT 1", (task, phase)).fetchone():
+        if not _task_measured(conn, protocol, task, phase):
             return False
     return True
+
+
+def _task_measured(conn, protocol: Protocol, task: str, phase: str) -> bool:
+    """A finished measurement block exists and the task accepts its result
+    (speeded odd-one-out continues a measurement that ended without an estimate, A8)."""
+    mod = tasks_mod.registry()[task]
+    check = getattr(mod, "measurement_complete", None)
+    for r in conn.execute("SELECT result FROM task_blocks WHERE task = ? AND phase = ? AND role = 'measure'"
+                          " AND status = 'finished'", (task, phase)):
+        if check is None or check(protocol, json.loads(r["result"] or "null")):
+            return True
+    return False
+
+
+def _prior_measure_trials(conn, task: str, phase: str) -> int:
+    """Valid trials of finished (but incomplete) measurement blocks that a new block continues."""
+    return conn.execute(
+        "SELECT COUNT(*) FROM task_trials t JOIN task_blocks b ON b.id = t.block_id WHERE b.task = ? AND b.phase = ?"
+        " AND b.role = 'measure' AND b.status = 'finished' AND t.status = 'valid'", (task, phase)).fetchone()[0]
+
+
+def _topup_due(conn, protocol: Protocol, phase: str) -> bool:
+    """A8: today's registered session is done, all discrimination runs of this
+    measurement phase are done, and a task measurement ended without an
+    estimate. One more session may continue it today."""
+    if phase not in ("baseline", "checkpoint14", "checkpoint28"):
+        return False
+    if conn.execute("SELECT 1 FROM plan_items WHERE phase = ? AND status != 'done' LIMIT 1", (phase,)).fetchone():
+        return False
+    for task in protocol.raw.get("tasks", {}).get("order", []):
+        if not _task_measured(conn, protocol, task, phase) and _prior_measure_trials(conn, task, phase):
+            return True
+    return False
 
 
 def _phase_started(conn, phase: str) -> bool:
@@ -247,10 +279,13 @@ def today_state(conn, protocol: Protocol) -> dict:
     ).fetchone() is not None
     if phase in ("no_assignment", "complete"):
         return {"state": phase}
-    if done_today:
+    topup = done_today and _topup_due(conn, protocol, phase)
+    if done_today and not topup:
         return {"state": "done_today"}
     out = {"state": "ready", "phase": "checkpoint" if phase.startswith("checkpoint") else phase,
            "day": _day_index(conn, today) or 1}
+    if topup:
+        out["topup"] = True
     if phase.startswith("checkpoint"):
         base = measurement_device(conn)
         if base and base != me:
@@ -342,10 +377,13 @@ def _start_registered(conn, protocol, today, client_info) -> str:
     a = get_assignment(conn)
     if a is None:
         raise EngineError("no assignment yet: run `python -m ctrainer assign` first")
+    topup = False
     if conn.execute(
         "SELECT 1 FROM sessions WHERE mode != 'practice' AND local_date = ? LIMIT 1", (today.isoformat(),)
     ).fetchone():
-        raise EngineError("today's session has already been run")
+        topup = _topup_due(conn, protocol, next_phase(conn, today))
+        if not topup:
+            raise EngineError("today's session has already been run")
     if a["start_local_date"] is None:
         conn.execute("UPDATE assignment SET start_local_date = ? WHERE id = 1", (today.isoformat(),))
     _log_missed_days(conn, today)
@@ -356,6 +394,8 @@ def _start_registered(conn, protocol, today, client_info) -> str:
         log_event(conn, "checkpoint_missed", None, checkpoint="checkpoint14")
     mode = "checkpoint" if phase.startswith("checkpoint") else phase
     sid = _insert_session(conn, protocol, mode, today, client_info)
+    if topup:
+        log_event(conn, "measurement_topup", sid, phase=phase)
     if phase == "training":
         trained = sorted(r for r, role in roles(conn).items() if role == "training")
         random.Random(f"{a['plan_seed']}:{sid}").shuffle(trained)
@@ -391,11 +431,12 @@ def _add_task_blocks(conn, protocol, sid, phase, mode) -> None:
     feedback = bool(protocol.raw["feedback"][mode])
     reg = tasks_mod.registry()
     for seq, task in enumerate(protocol.raw["tasks"]["order"], 1):
-        if role == "measure" and conn.execute(
-            "SELECT 1 FROM task_blocks WHERE task = ? AND phase = ? AND status = 'finished' LIMIT 1", (task, phase)
-        ).fetchone():
-            continue
-        _insert_task_block(conn, protocol, sid, seq, task, phase, role, feedback, reg[task].n_trials(protocol, role))
+        n = reg[task].n_trials(protocol, role)
+        if role == "measure":
+            if _task_measured(conn, protocol, task, phase):
+                continue
+            n = max(1, n - _prior_measure_trials(conn, task, phase))  # continuing an unfinished measurement
+        _insert_task_block(conn, protocol, sid, seq, task, phase, role, feedback, n)
 
 
 def _log_missed_days(conn, today: date) -> None:
@@ -893,10 +934,17 @@ def _holdout_labs(conn, protocol) -> list:
 
 
 def _task_history(conn, block) -> list[tuple[dict, dict]]:
-    if block["role"] == "measure" or block["phase"] == "practice":
+    if block["phase"] == "practice":
         rows = conn.execute(
             "SELECT stimulus, score FROM task_trials WHERE block_id = ? AND status = 'valid' ORDER BY seq",
             (block["id"],)).fetchall()
+    elif block["role"] == "measure":
+        # This block plus the finished measurement blocks it continues (A8); stopped blocks restart.
+        rows = conn.execute(
+            "SELECT t.stimulus, t.score FROM task_trials t JOIN task_blocks b ON b.id = t.block_id"
+            " WHERE b.task = ? AND b.phase = ? AND b.role = 'measure' AND t.status = 'valid'"
+            " AND (b.id = ? OR b.status = 'finished') ORDER BY t.committed_at, t.rowid",
+            (block["task"], block["phase"], block["id"])).fetchall()
     else:
         rows = conn.execute(
             "SELECT t.stimulus, t.score FROM task_trials t JOIN task_blocks b ON b.id = t.block_id"
@@ -965,10 +1013,15 @@ def _submit_task(conn, protocol, trial_id, report) -> dict:
          dumps(client_report), utc_now(), trial_id),
     )
     done = False
-    if _counted(conn, block["id"]) >= block["n_trials"]:
-        rows = conn.execute("SELECT stimulus, score FROM task_trials WHERE block_id = ? AND status = 'valid' ORDER BY seq",
-                            (block["id"],)).fetchall()
-        result = mod.summarize(protocol, block["role"], [(json.loads(r["stimulus"]), json.loads(r["score"])) for r in rows])
+    early = getattr(mod, "block_done", None)
+    history = _task_history(conn, block) if block["role"] == "measure" else None
+    if _counted(conn, block["id"]) >= block["n_trials"] or (
+            early is not None and status == "valid" and early(protocol, block["role"], history)):
+        if history is None:
+            rows = conn.execute("SELECT stimulus, score FROM task_trials WHERE block_id = ? AND status = 'valid'"
+                                " ORDER BY seq", (block["id"],)).fetchall()
+            history = [(json.loads(r["stimulus"]), json.loads(r["score"])) for r in rows]
+        result = mod.summarize(protocol, block["role"], history)
         conn.execute("UPDATE task_blocks SET status = 'finished', result = ? WHERE id = ?", (dumps(result), block["id"]))
         log_event(conn, "task_block_finished", session["id"], task=block["task"], block_id=block["id"])
         done = True

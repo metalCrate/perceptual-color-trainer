@@ -1,6 +1,6 @@
 {
   "protocol_id": "color-pl-n1",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "status": "DRAFT: charter values plus research-lead decisions of 2026-11-29 (see amendments).",
   "color": {
     "space": "CIELAB",
@@ -244,7 +244,8 @@
     "inactivity_seconds": 60,
     "interruptions": "A part with no trial activity for 60 s is closed as 'interrupted' at the time of the last activity; a trial handed out but never answered is voided as invalid ('interrupted:*') and never re-shown; continuing needs the normal break. Same-day continuation resumes every run where it stopped. A session still open at the next study day (04:00) is closed ('day_over'): unfinished measurement runs restart from scratch next time (their trials are kept), training starts a new day's session. Client page events (hidden, visible, closing, blur, focus) are logged.",
     "day_rollover_hour": 4,
-    "day_rollover_note": "A study day runs from 04:00 to 04:00 local time, so a session started in the evening is not cut at midnight. 'One session per local day' and day numbering use this study day."
+    "day_rollover_note": "A study day runs from 04:00 to 04:00 local time, so a session started in the evening is not cut at midnight. 'One session per local day' and day numbering use this study day.",
+    "measurement_topup_note": "A8: on a day whose registered session is already done, one more session may be started only to continue a task measurement that ended without an estimate (all discrimination runs of that phase done)."
   },
   "rendering_status": {
     "numerical_gate": "PASS_PENDING_INDEPENDENT_REVIEW (historical; evidence not in this workspace)",
@@ -316,6 +317,11 @@
       "id": "A7",
       "date": "2026-11-29",
       "text": "Study day rolls over at 04:00 local time instead of midnight (session.day_rollover_hour), chosen by the research lead after a Day-1 baseline session was closed at 00:00 after two parts. Applies from the day the update is installed; earlier sessions keep their recorded dates."
+    },
+    {
+      "id": "A8",
+      "date": "2026-12-01",
+      "text": "PROPOSED. Speeded odd-one-out measurement: the Day-1 baseline run ended after 40 trials with 5 reversals and no estimate. The duration track now takes larger steps (x0.7 / x1.4286) until its first reversal; the estimate discards the first 2 reversals and averages the last 6 (needs 8); a measurement runs until it has an estimate and 40 valid trials, at most 80. A measurement that ended without an estimate continues from its last trial in a later session, which may be started on the same day as the registered session (logged as measurement_topup). Older trials replay with the steps they were run with."
     }
   ],
   "measurement": {
@@ -443,10 +449,16 @@
         "max_ms": 1000,
         "down": 0.85,
         "up": 1.1765,
-        "rule": "2-down/1-up on duration (70.7% correct, 4AFC)"
+        "rule": "2-down/1-up on duration (70.7% correct, 4AFC); x0.7 / x1.4286 until the first reversal, then x0.85 / x1.1765; estimate = geometric mean of the last 6 reversals after discarding the first 2 (needs 8)",
+        "fast_down": 0.7,
+        "fast_up": 1.4286,
+        "discard_reversals": 2,
+        "estimate_reversals": 6
       },
       "measure": {
-        "trials": 40
+        "trials": 40,
+        "max_trials": 80,
+        "rule": "ends when it has an estimate and at least 40 valid trials, or at 80; a measurement that ended without an estimate before 80 continues from where it stopped in a later session (A8)"
       },
       "training": {
         "trials": 60

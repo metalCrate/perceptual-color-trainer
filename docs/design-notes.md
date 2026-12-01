@@ -116,7 +116,7 @@ commit-once and no-delete rules as 2IFC trials).
 | --- | --- | --- | --- |
 | Matching by adjustment | Colour reproduction error (dE00), split into L*, C*, hue; isolated vs coloured surround | 16 trials, half on a coloured surround | 12 trials, error shown after each |
 | Delayed estimation of hue | Colour working-memory precision (Zhang & Luck 2008) | 24 trials, set sizes 1 and 3, 1 s delay | 30 trials; set size 1-4 and delay 0.5-4 s adapt every 6 trials |
-| Speeded odd-one-out | Shortest display time to find a 5 dE00 odd patch among four (70.7% point) | 40 trials | 60 trials, duration carries over across days |
+| Speeded odd-one-out | Shortest display time to find a 5 dE00 odd patch among four (70.7% point) | 40 to 80 trials, until an estimate (A8) | 60 trials, duration carries over across days |
 
 Rules shared by all tasks:
 
@@ -172,3 +172,28 @@ A Day-1 baseline started in the evening was closed at midnight after two
 parts; with the 04:00 rollover such a session can finish, and the next
 session still cannot start before the following morning. Sessions recorded
 before the update keep their dates.
+
+## Speeded measurement to an estimate (proposed A8)
+
+The Day-1 baseline odd-one-out run ended after 40 trials with 5 reversals,
+one short of the 6 the estimate needed, so it stored no threshold. Starting
+at 500 ms with 15% steps spent most of the run descending.
+
+* Until the first reversal the duration moves in larger steps (x0.7 down,
+  x1.4286 up), then x0.85 / x1.1765 as before. Each new trial stores its
+  unrounded track value (`track_ms`), and the replay resynchronises on it,
+  so trials from before the change replay with the steps they were run with.
+* Estimate: geometric mean of the last 6 reversal durations after discarding
+  the first 2 (needs 8 reversals). Training summaries use the same rule.
+* A measurement block ends when it has an estimate and at least 40 valid
+  trials, or at 80 valid trials (then it is complete without an estimate).
+* A measurement block that finished without an estimate before 80 trials
+  (the Day-1 run) does not complete the phase. The next session adds a block
+  that continues it: its history includes the earlier block's trials, and it
+  has the remaining trials up to 80.
+* If today's registered session is already done and the only thing missing
+  for the phase is such a continuation, the page offers one extra session
+  today ("Finish the measurement"), logged as `measurement_topup`. It holds
+  only the unfinished task measurement.
+* Mouse input: clicking one of the four numbered boxes answers, as does
+  pressing 1 to 4.
