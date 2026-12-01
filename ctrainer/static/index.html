@@ -8,6 +8,7 @@
 </head>
 <body>
   <div id="progress" aria-hidden="true"><div id="progressfill"></div></div>
+  <div id="fbframe" aria-hidden="true"></div>
   <main id="stage">
     <canvas id="canvas" width="256" height="256" aria-label="stimulus"></canvas>
     <canvas id="taskcanvas" width="256" height="256" aria-label="task stimulus" hidden></canvas>
@@ -24,6 +25,11 @@
       If you are unsure, guess.</p>
     <p>Keep your eyes on the centre. Do not switch windows during a trial. Press <kbd>Esc</kbd> to pause.
       Long sessions are split into parts of up to 15 minutes with a break between them.</p>
+    <p>Feedback (training days and practice) is a brief frame around the edge of the screen:
+      <span class="fbkey good"></span> green, solid = correct or close;
+      <span class="fbkey ok"></span> amber = roughly right;
+      <span class="fbkey bad"></span> red, dashed = wrong or far off;
+      <span class="fbkey miss"></span> dark, dotted = too slow.</p>
     <p id="today" role="status"></p>
     <p id="env"></p>
     <div class="buttons">

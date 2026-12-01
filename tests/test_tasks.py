@@ -114,6 +114,12 @@ def test_practice_per_task_has_feedback(env, task):
     spec = engine.next_trial(conn, P, sid)
     out = engine.submit_response(conn, P, spec["trial_id"], task_report(conn, spec, rng))
     assert out["status"] == "valid" and out["feedback"]
+    # The page shows feedback as a colour-coded frame, so it needs a grade (or a hit/miss).
+    fb = out["feedback"]
+    if task == "speeded":
+        assert isinstance(fb["correct"], bool) and fb["odd_position"] in (1, 2, 3, 4)
+    else:
+        assert fb["grade"] in ("good", "ok", "bad")
     done = run(conn, clock, sid, rng)
     assert done["reason"] == "completed"
 
@@ -369,3 +375,8 @@ def test_no_topup_when_measurements_are_complete(env):
     engine.create_assignment(conn, P)
     run(conn, clock, engine.start_session(conn, P), random.Random(23))
     assert engine.today_state(conn, P)["state"] == "done_today"
+
+
+def test_grade_bands():
+    from ctrainer.tasks import grade
+    assert [grade(e, 20, 40) for e in (0, 19.9, 20, 40, 40.1)] == ["good", "good", "ok", "ok", "bad"]

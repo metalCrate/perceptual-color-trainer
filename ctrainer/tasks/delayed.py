@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from ctrainer.color import delta_e00
 from ctrainer.protocol import lch_to_lab
-from ctrainer.tasks import TaskContext, common_reasons, lab_of, rgb_of
+from ctrainer.tasks import TaskContext, common_reasons, grade, lab_of, rgb_of
 
 NAME = "delayed"
 POSITIONS = 4
@@ -107,7 +107,9 @@ def score(ctx: TaskContext, stimulus: dict, report: dict):
     s = {"error_deg": err, "response_hue": float(hue) % 360, "target_hue": target_hue,
          "set_size": stimulus["set_size"], "delay_ms": stimulus["delay_ms"],
          "error_de00": delta_e00(lch_to_lab(l, c, target_hue), lch_to_lab(l, c, float(hue)))}
-    return [], s, {"error_deg": round(err), "target_hue": target_hue}
+    t = cfg["training"]
+    return [], s, {"error_deg": round(err), "target_hue": target_hue,
+                   "grade": grade(abs(err), t["good_error_deg"], t["bad_error_deg"])}
 
 
 def summarize(protocol, role, trials) -> dict:

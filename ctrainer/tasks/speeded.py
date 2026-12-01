@@ -137,7 +137,7 @@ def score(ctx: TaskContext, stimulus: dict, report: dict):
     correct = pos == stimulus["odd_position"]
     s = {"correct": correct, "duration_ms": stimulus["duration_ms"], "rt_ms": report.get("rt_ms"),
          "axis": stimulus["axis"], "achieved_de00": stimulus["achieved_de00"]}
-    return [], s, {"correct": correct}
+    return [], s, {"correct": correct, "odd_position": stimulus["odd_position"]}
 
 
 def summarize(protocol, role, trials) -> dict:

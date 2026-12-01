@@ -56,3 +56,15 @@ select { font: inherit; padding: 6px; background: rgb(150, 150, 150); border: 1p
 #syncpanel input[type=text] { font: inherit; width: 100%; padding: 6px; background: rgb(140, 140, 140); border: 1px solid var(--muted); border-radius: 4px; color: var(--fg); }
 #syncstatus { white-space: pre-line; }
 a.button, label.button { display: inline-block; font: inherit; color: var(--fg); background: rgb(150, 150, 150); border: 1px solid var(--muted); border-radius: 4px; padding: 8px 20px; cursor: pointer; text-decoration: none; margin: 0; }
+
+/* Colour-coded feedback: a brief frame at the screen edge, far from the
+   stimulus, shown only after the response and followed by a neutral
+   inter-trial blank before the next stimulus. Each grade also differs in
+   lightness against the L*=50 background (good lighter, bad darker) and in
+   line style, so it reads without relying on hue alone. */
+#fbframe { position: fixed; inset: 0; pointer-events: none; z-index: 10; border: 12px solid transparent; }
+#fbframe.good, .fbkey.good { border-color: rgb(95, 190, 115); border-style: solid; }
+#fbframe.ok, .fbkey.ok { border-color: rgb(205, 165, 70); border-style: solid; }
+#fbframe.bad, .fbkey.bad { border-color: rgb(170, 45, 45); border-style: dashed; }
+#fbframe.miss, .fbkey.miss { border-color: rgb(40, 40, 40); border-style: dotted; }
+.fbkey { display: inline-block; width: 1.4em; height: 0.9em; border: 3px solid transparent; vertical-align: -0.1em; }

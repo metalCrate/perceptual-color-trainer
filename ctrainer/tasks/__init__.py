@@ -89,3 +89,8 @@ def registry():
     from ctrainer.tasks import delayed, matching, speeded
 
     return {m.NAME: m for m in (matching, delayed, speeded)}
+
+
+def grade(error: float, good: float, bad: float) -> str:
+    """Feedback band for a graded error: "good" below good, "bad" above bad."""
+    return "good" if error < good else ("bad" if error > bad else "ok")

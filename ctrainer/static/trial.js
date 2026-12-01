@@ -15,6 +15,7 @@ const messageEl = document.getElementById("message");
 const startBtn = document.getElementById("start");
 const respondEl = document.getElementById("respond");
 const envEl = document.getElementById("env");
+const fbFrame = document.getElementById("fbframe");
 
 let sessionId = null;
 let bg = [119, 119, 119];
@@ -102,6 +103,19 @@ async function sha256RGB(rgba) {
 
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Colour-coded feedback instead of words. grade: "good" | "ok" | "bad" | "miss".
+// The frame is lit for at most FEEDBACK_FLASH_MS, so the coloured edge does not
+// linger long enough to adapt the eye; the rest of the feedback period, and the
+// inter-trial interval after it, are neutral grey.
+const FEEDBACK_FLASH_MS = 400;
+async function flashFeedback(grade, ms) {
+  const on = Math.min(ms, FEEDBACK_FLASH_MS);
+  fbFrame.className = grade;
+  await sleep(on);
+  fbFrame.className = "";
+  if (ms > on) await sleep(ms - on);
+}
 
 async function measureFrame() {
   let last = await nextFrame();
@@ -210,13 +224,9 @@ async function runTrial(spec) {
   });
 
   if (result.feedback !== null && result.feedback !== undefined) {
-    promptEl.textContent = result.feedback ? "Correct" : "Incorrect";
-    await sleep(T.feedback);
-    promptEl.textContent = "";
+    await flashFeedback(result.feedback ? "good" : "bad", T.feedback);
   } else if (response === null) {
-    promptEl.textContent = "Too slow";
-    await sleep(T.feedback);
-    promptEl.textContent = "";
+    await flashFeedback("miss", T.feedback);
   }
   await sleep(T.inter_trial);
 }
@@ -341,6 +351,7 @@ function finish(text, details) {
   body.classList.remove("running", "responding");
   if (typeof showDiscriminationCanvas === "function") showDiscriminationCanvas();
   respondEl.hidden = true;
+  fbFrame.className = "";
   clearCanvas();
   promptEl.textContent = "";
   messageEl.textContent = text;
