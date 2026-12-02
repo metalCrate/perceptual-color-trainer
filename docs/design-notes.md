@@ -53,7 +53,9 @@ of the expected pixels, or alpha is not 255.
   and practice, never in measurement blocks, so the coloured frame cannot touch
   baseline or checkpoint data. Matching also fills the left half of the match
   with the target; colour memory fills the cued square with its colour and marks
-  the true hue (dark tick) and the click (light tick) on the wheel; quick search
+  the true hue on the wheel (dark notch plus a dot in that colour outside the
+  ring), the click (small white-rimmed dot in the picked colour inside the ring)
+  and the miss between them (arc in the grade's frame colour); quick search
   outlines the odd one.
 * Practice region P1 = L* 30, C* 12, h 270 deg, hue axis, +1. Chosen far from
   all registered regions; still, keep practice short to limit exposure.
