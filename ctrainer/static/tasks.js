@@ -93,6 +93,8 @@ async function report(spec, response, rt, durations, capture) {
   });
 }
 
+// Same colours as the edge frame (#fbframe in style.css).
+const GRADE_RGB = { good: [95, 190, 115], ok: [205, 165, 70], bad: [170, 45, 45], miss: [40, 40, 40] };
 // Fallback for feedback stored before the server sent a grade.
 function gradeOf(error, good, bad) { return error < good ? "good" : (error > bad ? "bad" : "ok"); }
 
@@ -427,22 +429,52 @@ async function runDelayed(spec) {
   promptEl.textContent = "";
   const result = await report(spec, response, rt, durations, captured || {});
   if (result.feedback) {
-    // Show the answer in place: the cued square fills with the colour it had,
-    // a dark tick marks that hue on the wheel and a light tick marks the click.
+    // Show the answer in place, without text: the cued square fills with the
+    // colour it had; on the wheel a dark notch and a large dot in the true
+    // colour mark where the answer lay, a small white-rimmed dot in the picked
+    // colour marks the click, and an arc between them in the grade's colour
+    // (as the edge frame) shows how far off it was.
     const fb = result.feedback;
+    const grade = fb.grade || gradeOf(Math.abs(fb.error_deg), 20, 40);
     const cued = spec.items.find((it) => it.position === spec.cue_position);
-    if (cued) tRect(cx, cy, P, P, cued.rgb);
-    const tick = (hue, rgb, width) => {
-      const a = ((hue + spec.wheel_rotation_deg) * Math.PI) / 180;
-      tctx.strokeStyle = css(rgb); tctx.lineWidth = width;
-      tctx.beginPath();
-      tctx.moveTo(c + (wheelR - wheelW - 10) * Math.cos(a), c - (wheelR - wheelW - 10) * Math.sin(a));
-      tctx.lineTo(c + (wheelR + 10) * Math.cos(a), c - (wheelR + 10) * Math.sin(a));
-      tctx.stroke();
+    if (cued) {
+      tRect(cx, cy, P, P, cued.rgb);
+      tctx.strokeStyle = "rgb(20, 20, 20)"; tctx.lineWidth = 3; tctx.strokeRect(cx, cy, P, P);
+    }
+    // Hue -> canvas angle (canvas y points down, hence the minus sign).
+    const ang = (hue) => (-(hue + spec.wheel_rotation_deg) * Math.PI) / 180;
+    const at = (hue, r) => [c + r * Math.cos(ang(hue)), c + r * Math.sin(ang(hue))];
+    const line = (hue, r0, r1, rgb, width) => {
+      const [x0, y0] = at(hue, r0), [x1, y1] = at(hue, r1);
+      tctx.strokeStyle = css(rgb); tctx.lineWidth = width; tctx.lineCap = "butt";
+      tctx.beginPath(); tctx.moveTo(x0, y0); tctx.lineTo(x1, y1); tctx.stroke();
     };
-    if (response) tick(response.hue_deg, [235, 235, 235], 2);
-    if (typeof fb.target_hue === "number") tick(fb.target_hue, [20, 20, 20], 4);
-    await flashFeedback(fb.grade || gradeOf(Math.abs(fb.error_deg), 20, 40), spec.feedback_ms);
+    const dot = (hue, r, radius, fill, rim, rimW) => {
+      const [x, y] = at(hue, r);
+      tctx.beginPath(); tctx.arc(x, y, radius, 0, 2 * Math.PI);
+      tctx.fillStyle = css(fill); tctx.fill();
+      tctx.strokeStyle = css(rim); tctx.lineWidth = rimW; tctx.stroke();
+    };
+    const target = typeof fb.target_hue === "number" ? fb.target_hue : null;
+    const inner = wheelR - wheelW;
+    if (response && target !== null) {
+      const err = ((((response.hue_deg - target) % 360) + 540) % 360) - 180;
+      if (Math.abs(err) >= 1) {
+        // The short way round from the answer to the click, just inside the wheel.
+        tctx.strokeStyle = css(GRADE_RGB[grade] || GRADE_RGB.bad); tctx.lineWidth = 6; tctx.lineCap = "round";
+        tctx.beginPath(); tctx.arc(c, c, inner - 9, ang(target), ang(target + err), err > 0); tctx.stroke();
+        tctx.lineCap = "butt";
+      }
+    }
+    if (response) {
+      line(response.hue_deg, inner, wheelR, [240, 240, 240], 2);
+      dot(response.hue_deg, inner - 9, 7, lchToRgb(wl, wc, response.hue_deg).rgb, [240, 240, 240], 2);
+    }
+    if (target !== null) {
+      line(target, inner - 2, wheelR + 2, [20, 20, 20], 5);
+      dot(target, wheelR + 17, 12, lchToRgb(wl, wc, target).rgb, [20, 20, 20], 3);
+    }
+    await flashFeedback(grade, spec.feedback_ms);
   } else if (response === null) await flashFeedback("miss", spec.feedback_ms);
   tClear();
   await sleep(300);
