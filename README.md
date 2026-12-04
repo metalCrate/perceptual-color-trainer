@@ -31,6 +31,35 @@ day. Researcher commands (all default to `experiment.db`):
     python -m ctrainer export --out trials.csv   # also writes trials_tasks.csv; colours blanked unless --include-regions
     python -m ctrainer unblind --confirm # prints roles; logged
 
+### Compact training export for an LLM
+
+Run from the repository root with standard-library Python. The command reads
+a consistent snapshot of the local database and writes one JSON file.
+
+    python scripts/summarize_training.py --db experiment.db --out exports/training-summary.json --levels
+
+Share that JSON for a mid-study review. Use `--since YYYY-MM-DD` and/or
+`--until YYYY-MM-DD` to select inclusive local session dates. Omitting
+`--levels` produces the smallest report. With the flag, repeated binary
+responses at the same difficulty become one triple (level, correct, total).
+This preserves the counts for a psychometric fit conditional on the
+requested level or display duration, within each session and track.
+
+Sessions stay separate, including multiple sessions on a single date.
+Each carries its study day, protocol, anonymous device number, session
+status and trial-quality counts. Training staircases A-D keep their
+presented and achieved difficulty, first and last requested levels,
+reversals, accuracy counts and response-time distributions. Anchors are
+counted separately. Matching stays grouped by context and picker, memory
+by set size and delay. Quick search retains display and response times,
+accuracy and stored estimates from finished training blocks.
+
+The JSON explains its statistics, including the sample count, mean, sample
+standard deviation and quartiles. Counts are exact and descriptive statistics
+are rounded. Practice, baseline and checkpoint sessions appear only as counts
+of excluded sessions. The summary omits trial-by-trial order, colour identities
+and raw captures. Keep the database for sequence, fatigue or transfer analyses.
+
 ### Results page
 
 http://127.0.0.1:8010/results shows interactive charts (hover for values,
